@@ -13,8 +13,9 @@ import anthropic
 import discord
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
-from app import config, db, exercises, progress
+from app import config, db, exercises, health, progress
 from app.coach import COACH
 from app.meals import store
 from app.meals.commit import CommitResult, commit_draft
@@ -57,9 +58,14 @@ CHUNK_SIZE = 1900
 PROGRESS_EVERY_DAYS = 7
 WEEKLY_EVERY_DAYS = 7
 
-intents = discord.Intents.default()
-intents.message_content = True
-client = discord.Client(intents=intents)
+
+def build_client(proxy: str | None) -> discord.Client:
+    intents = discord.Intents.default()
+    intents.message_content = True
+    return discord.Client(intents=intents, proxy=proxy)
+
+
+client = build_client(config.PROXY_URL)
 scheduler: AsyncIOScheduler | None = None
 
 
@@ -324,7 +330,22 @@ async def on_message(message) -> None:
         await ask(message.channel, agent, content)
 
 
+def heartbeat_job() -> None:
+    # is_ready() stays True while discord.py retries a lost connection, so it
+    # alone would keep the container healthy offline: also require an open
+    # gateway websocket (client.ws is None before the first connection).
+    ws = client.ws
+    if client.is_ready() and ws is not None and ws.open:
+        health.touch()
+
+
 def register_jobs(scheduler: AsyncIOScheduler) -> None:
+    scheduler.add_job(
+        heartbeat_job,
+        IntervalTrigger(seconds=60),
+        id="heartbeat",
+        coalesce=True,
+    )
     if config.PROGRESS_AUTO_DAYS > 0:
         scheduler.add_job(
             progress_job,

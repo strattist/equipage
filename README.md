@@ -46,7 +46,7 @@ The nutritionist reads the coach's planned sessions from the shared database to 
 - Python 3.12 (3.12 for discord.py compatibility), [uv](https://docs.astral.sh/uv/) for the virtualenv, or Docker.
 - An Anthropic API key.
 - A Discord bot in your server, with two channels (`#coach`, `#nutrition`).
-- A Mealie instance reachable from the bot's container (nutritionist only).
+- A Mealie instance reachable from the egress proxy, and allowed in `egress/squid.conf` (nutritionist only).
 
 ## Setup
 
@@ -77,7 +77,7 @@ Fill in `.env`:
 | `ALLOWED_USER_ID` | yes | | The only user the bot answers to (and who can press Confirmer) |
 | `COACH_CHANNEL_ID` | yes | | `#coach` channel |
 | `NUTRITION_CHANNEL_ID` | for nutritionist | | `#nutrition` channel; the nutritionist is skipped with a warning if this or a Mealie variable is unset |
-| `MEALIE_URL` | for nutritionist | | Base URL of your Mealie, reachable from the bot's container |
+| `MEALIE_URL` | for nutritionist | | Base URL of your Mealie, reachable from the bot's container. In Docker the egress proxy makes the request, so the proxy must reach it and Mealie's IP and port must be allowed in `egress/squid.conf` |
 | `MEALIE_READ_TOKEN` | for nutritionist | | Token used for recipe search and reading only (the bot's read client refuses any non-GET request; Mealie itself does not restrict the token) |
 | `MEALIE_WRITE_TOKEN` | for nutritionist | | Token used only by the Confirmer commit (recipes, meal plan, shopping list) |
 | `MEALIE_API_TOKEN` | legacy | | One token for both roles: still works, with a warning |
@@ -89,6 +89,8 @@ Fill in `.env`:
 | `DATA_DIR` | no | `./data` (`/data` in Docker) | SQLite database and profile |
 
 Edit `data/profile.json` with your age, height and weight. `.env` and `data/` (except `profile.example.json`) are git-ignored.
+
+Secrets can come from files instead of `.env`: for each of `ANTHROPIC_API_KEY`, `DISCORD_TOKEN`, `MEALIE_READ_TOKEN`, `MEALIE_WRITE_TOKEN` and `MEALIE_API_TOKEN`, setting `NAME_FILE` to a file path makes the bot read the value from that file. `compose.yaml` does this for the four secrets under `secrets/` (see `secrets/README.md`), so in Docker they do not belong in `.env`; the bot refuses to start if a secret is set both as `NAME` and as `NAME_FILE`. Also in Docker, compose sets `HTTPS_PROXY` (and `HTTP_PROXY`) for the container to the egress proxy; outside Docker leave it unset and the bot connects directly.
 
 ## Run
 
@@ -102,11 +104,33 @@ uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev
 
 ### Docker / TrueNAS
 
+`compose.yaml` defines two services on two networks:
+
+- `agents` runs the bot on the `internal` network, which has no route to the outside. The container is read-only, runs as uid 1000 without capabilities, and has no published port.
+- `egress` is a Squid proxy on both `internal` and `external`: the only way out for `agents`. It allows the domains in `egress/allowed-domains.txt` (Discord, Anthropic) and the Mealie IP and port set in `egress/squid.conf`.
+
+Before the first start:
+
+1. In `egress/squid.conf`, replace `MEALIE_IP` and `MEALIE_PORT` with the address and port of your Mealie (Squid does not start until you do). Add any other domain the bot needs to `egress/allowed-domains.txt`, one per line, with a leading dot for subdomains, then restart `egress`.
+2. Create the four secret files under `secrets/`, restrict them with `chmod 600` and give them to uid 1000 with `sudo chown 1000:1000 secrets/<the four files>` (see `secrets/README.md`): Docker mounts them with their host owner and mode, so a file owned by your login user is unreadable by the container (`Cannot read ..._FILE: Permission denied`).
+3. Fill `.env` with the non-secret settings only (channel IDs, `MEALIE_URL`, options); no secret value goes there.
+4. Create `data/` (or point the `./data:/data` volume in `compose.yaml` at a TrueNAS dataset so the database survives updates) with mode 700, owned by uid 1000, and put `profile.json` in it.
+
+Then:
+
 ```bash
 docker compose up -d --build
 ```
 
-The bot only makes outbound connections (Discord, Anthropic, Mealie). In `compose.yaml`, point the `./data:/data` volume at a TrueNAS dataset so the database survives updates; the container runs as uid 1000, which must be able to write there. Put `profile.json` in that dataset. The container must be able to reach `MEALIE_URL`.
+The stack has not been run yet: follow `docs/nas-runbook.md` on the NAS to check the build, the proxy rules, the container restrictions and the healthcheck, and to report what you see. CI and Dependabot configuration live under `.github/`.
+
+The healthcheck only reports a status: `restart: unless-stopped` reacts to the process exiting, and outside Swarm Docker does nothing when a container turns `unhealthy`, so the bot is not restarted by it. Watch the status in the TrueNAS UI, restart it by hand (`docker compose restart agents`), or run an autoheal sidecar (not recommended: it needs the Docker socket).
+
+Coach only (no Mealie): as shipped, the stack needs Mealie, because `compose.yaml` requires the two Mealie secret files (non-empty) and Squid does not start while `MEALIE_IP` and `MEALIE_PORT` are placeholders. To run only the coach, edit the files: in `compose.yaml`, remove the `MEALIE_READ_TOKEN_FILE` and `MEALIE_WRITE_TOKEN_FILE` lines, the two Mealie entries under the service's `secrets`, and the two entries of the top-level `secrets`; in `egress/squid.conf`, remove the two Mealie `acl` lines and the `http_access allow mealie mealie_port` rule (keep the final deny rules); and do not create the two Mealie secret files. The same variant is in `docs/nas-runbook.md`.
+
+Backups: take a periodic ZFS snapshot of the dataset holding `data/`, or run a cron job such as `sqlite3 data/agents.sqlite3 ".backup '<path>'"` (a nightly copy to another dataset is a good default).
+
+An optional gate in front of Mealie (an extra check on Mealie writes) is not built.
 
 ## Tests
 
@@ -125,6 +149,8 @@ Pure logic (meal rules, tools, Mealie client against a mocked server, commit, bu
 | `docs/mealie-gate.md` | Design (not built) of a proxy that would enforce read/write separation in front of Mealie |
 | `docs/superpowers/plans/2026-11-17-coach-agent.md` | Task-by-task plan for the foundation and the coach |
 | `docs/superpowers/plans/2026-11-17-nutritionist-agent.md` | Task-by-task plan for the nutritionist (builds on the coach plan) |
+| `docs/nas-runbook.md` | Checklist to verify the Docker stack on the NAS, with the expected result of each check |
+| `.github/` | CI workflow (`workflows/ci.yml`) and Dependabot configuration (`dependabot.yml`) |
 | `history/month1.md`, `history/month2.md` | The coaching history that seeds the profile and the weekly structure |
 
 To understand the code, start with `app/runtime.py` (`Agent`, `run_agent`), then `app/coach.py` and `app/nutritionist.py`, then `app/bot.py`.

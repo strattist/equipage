@@ -328,12 +328,12 @@ def _mealie_settings(role: str) -> tuple[str, str]:
 
 def mealie_reader() -> MealieReader:
     """Read-only client with the read token: what the model's recipe tools use."""
-    return MealieReader(*_mealie_settings("read"))
+    return MealieReader(*_mealie_settings("read"), proxy=config.PROXY_URL)
 
 
 def mealie_writer() -> MealieClient:
     """Full client with the write token: only the Confirmer commit uses it."""
-    return MealieClient(*_mealie_settings("write"))
+    return MealieClient(*_mealie_settings("write"), proxy=config.PROXY_URL)
 
 
 @beta_async_tool

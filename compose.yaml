@@ -1,11 +1,91 @@
+# Two services on two networks:
+#   agents  runs the bot on the `internal` network, which has no route to the outside.
+#   egress  is a Squid proxy on `internal` and `external`: the only way out, limited to
+#           the domains in egress/allowed-domains.txt and to Mealie (egress/squid.conf).
+# Secrets are files under ./secrets/ (see secrets/README.md), never environment values.
 services:
   agents:
     build: .
     restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 200
+    mem_limit: 768m
+    cpus: 1.0
     env_file: .env
     environment:
       TZ: Europe/Paris
+      HTTPS_PROXY: http://egress:3128
+      HTTP_PROXY: http://egress:3128
+      NO_PROXY: egress,localhost
+      ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
+      DISCORD_TOKEN_FILE: /run/secrets/discord_token
+      MEALIE_READ_TOKEN_FILE: /run/secrets/mealie_read_token
+      MEALIE_WRITE_TOKEN_FILE: /run/secrets/mealie_write_token
+    secrets:
+      - anthropic_api_key
+      - discord_token
+      - mealie_read_token
+      - mealie_write_token
     volumes:
       # On TrueNAS, point this at a dataset (e.g. /mnt/tank/apps/agents) so the
       # database and profile.json survive updates. It must be writable by uid 1000.
       - ./data:/data
+    networks:
+      - internal
+    depends_on:
+      - egress
+
+  # NOT TESTED: Docker is not available where this file was written, so the egress
+  # settings below (the capability list and the tmpfs paths in particular) must be
+  # confirmed on the NAS; see the runbook (docs/nas-runbook.md). The image starts Squid
+  # as root, which fixes the ownership of its directories and then drops to the `proxy`
+  # user: that is why SETUID, SETGID and CHOWN are added back. `read_only` is left off
+  # on purpose until the runtime write paths are known.
+  egress:
+    # Pinned by digest (the multi-arch index). To update, read the new digest from the
+    # registry and review the change; do not switch to a floating tag.
+    image: ubuntu/squid:6.6-24.04_edge@sha256:d9c34c5ab74c6dd41cf1070d9b4221aac072e67e983527ca2d41512958f77506
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 100
+    mem_limit: 256m
+    volumes:
+      - ./egress/squid.conf:/etc/squid/squid.conf:ro
+      - ./egress/allowed-domains.txt:/etc/squid/allowed-domains.txt:ro
+    tmpfs:
+      - /var/run
+      - /var/spool/squid
+      - /tmp
+    networks:
+      - internal
+      - external
+
+networks:
+  # No route to the outside: containers here can only talk to each other.
+  internal:
+    internal: true
+  external: {}
+
+secrets:
+  anthropic_api_key:
+    file: ./secrets/anthropic_api_key
+  discord_token:
+    file: ./secrets/discord_token
+  mealie_read_token:
+    file: ./secrets/mealie_read_token
+  mealie_write_token:
+    file: ./secrets/mealie_write_token

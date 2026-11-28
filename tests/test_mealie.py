@@ -291,3 +291,12 @@ async def test_reader_has_no_write_methods_and_refuses_writes(mealie):
             await reader._request("POST", "/api/recipes", json={"name": "x"})
         assert fake.recipes == {}
         assert await reader.search_recipes() == []
+
+
+async def test_mealie_requests_go_through_the_proxy(mealie):
+    fake, _ = mealie
+    # The fake Mealie plays the proxy; the target host does not exist.
+    async with MealieReader(
+        "http://mealie.invalid:9000", fake.token, proxy=fake.base_url
+    ) as reader:
+        assert await reader.search_recipes() == []

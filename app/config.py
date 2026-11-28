@@ -2,7 +2,7 @@
 time so tests can monkeypatch them."""
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -19,7 +19,18 @@ PROGRESS_AUTO_DAYS: int = int(os.environ.get("PROGRESS_AUTO_DAYS") or 0)
 PROGRESS_HOUR: int = int(os.environ.get("PROGRESS_HOUR") or 18)
 NUTRITION_WEEKLY_HOUR: int = int(os.environ.get("NUTRITION_WEEKLY_HOUR") or 10)
 
+# Egress proxy for Discord and Mealie (the Anthropic SDK reads HTTPS_PROXY itself).
+PROXY_URL: str | None = os.environ.get("HTTPS_PROXY") or None
+
 HISTORY_LIMIT = 24
+
+SECRET_NAMES = (
+    "ANTHROPIC_API_KEY",
+    "DISCORD_TOKEN",
+    "MEALIE_READ_TOKEN",
+    "MEALIE_WRITE_TOKEN",
+    "MEALIE_API_TOKEN",
+)
 
 
 def require(name: str) -> str:
@@ -36,3 +47,25 @@ def mealie_token(role: str, env: Mapping[str, str] = os.environ) -> str | None:
     return (
         env.get(f"MEALIE_{role.upper()}_TOKEN") or env.get("MEALIE_API_TOKEN") or None
     )
+
+
+def load_secret_files(env: MutableMapping[str, str] = os.environ) -> None:
+    """For each secret `NAME` with `NAME_FILE` set, read that file (Docker secrets)
+    and store its stripped text in `env[NAME]`. Exit naming the variable when both
+    are set, or when the file cannot be read or is empty."""
+    for name in SECRET_NAMES:
+        path = env.get(f"{name}_FILE")
+        if not path:
+            continue
+        if env.get(name):
+            raise SystemExit(f"Set either {name} or {name}_FILE, not both")
+        try:
+            value = Path(path).read_text().strip()
+        except OSError as exc:
+            raise SystemExit(f"Cannot read {name}_FILE ({path}): {exc}") from exc
+        if not value:
+            raise SystemExit(f"{name}_FILE ({path}) is empty")
+        env[name] = value
+
+
+load_secret_files()

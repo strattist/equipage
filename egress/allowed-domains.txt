@@ -1,0 +1,4 @@
+# Domains the bot may reach through the proxy (HTTPS only). A leading dot allows subdomains.
+.discord.com
+.discord.gg
+api.anthropic.com

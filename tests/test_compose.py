@@ -1,0 +1,171 @@
+"""Static guards on compose.yaml, the Squid config and the secret handling.
+
+There is no Docker in CI: these tests only read the files. They cannot prove the stack
+starts, which is checked on the NAS.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+SECRET_NAMES = [
+    "ANTHROPIC_API_KEY",
+    "DISCORD_TOKEN",
+    "MEALIE_READ_TOKEN",
+    "MEALIE_WRITE_TOKEN",
+    "MEALIE_API_TOKEN",
+]
+SECRET_FILES = {
+    "ANTHROPIC_API_KEY": "anthropic_api_key",
+    "DISCORD_TOKEN": "discord_token",
+    "MEALIE_READ_TOKEN": "mealie_read_token",
+    "MEALIE_WRITE_TOKEN": "mealie_write_token",
+}
+
+
+@pytest.fixture(scope="module")
+def compose():
+    return yaml.safe_load((ROOT / "compose.yaml").read_text())
+
+
+@pytest.fixture(scope="module")
+def agents(compose):
+    return compose["services"]["agents"]
+
+
+@pytest.fixture(scope="module")
+def egress(compose):
+    return compose["services"]["egress"]
+
+
+def test_agents_is_locked_down(agents):
+    assert agents["read_only"] is True
+    assert agents["cap_drop"] == ["ALL"]
+    assert "cap_add" not in agents
+    assert "no-new-privileges:true" in agents["security_opt"]
+    assert agents["pids_limit"]
+    assert agents["mem_limit"]
+    assert agents["cpus"]
+
+
+def test_agents_runs_as_a_numeric_non_root_user(agents):
+    uid, _, gid = str(agents["user"]).partition(":")
+    assert uid.isdigit() and uid != "0"
+    assert gid.isdigit() and gid != "0"
+
+
+def test_agents_writes_only_to_data_and_tmpfs(agents):
+    assert "/tmp" in agents["tmpfs"]
+    assert "./data:/data" in agents["volumes"]
+
+
+def test_agents_publishes_no_port_and_sits_on_the_internal_network_only(agents):
+    assert "ports" not in agents
+    assert agents["networks"] == ["internal"]
+
+
+def test_agents_reaches_the_internet_only_through_egress(agents):
+    env = agents["environment"]
+    assert env["HTTPS_PROXY"] == "http://egress:3128"
+    assert env["HTTP_PROXY"] == "http://egress:3128"
+    assert env["NO_PROXY"] == "egress,localhost"
+    assert "egress" in agents["depends_on"]
+
+
+def test_agents_gets_secrets_as_files_not_values(agents, compose):
+    env = agents["environment"]
+    for name, file_name in SECRET_FILES.items():
+        assert env[f"{name}_FILE"] == f"/run/secrets/{file_name}"
+        assert name not in env
+        assert file_name in agents["secrets"]
+        assert compose["secrets"][file_name]["file"] == f"./secrets/{file_name}"
+    assert "MEALIE_API_TOKEN" not in env
+    assert not [key for key in env if key in SECRET_NAMES]
+
+
+def test_internal_network_has_no_route_out(compose):
+    assert compose["networks"]["internal"]["internal"] is True
+    assert not compose["networks"]["external"].get("internal")
+
+
+def test_egress_is_pinned_and_locked_down(egress):
+    assert re.fullmatch(r"ubuntu/squid:[\w.\-]+@sha256:[0-9a-f]{64}", egress["image"])
+    assert "ports" not in egress
+    assert "no-new-privileges:true" in egress["security_opt"]
+    assert egress["cap_drop"] == ["ALL"]
+    assert egress["pids_limit"]
+    assert egress["mem_limit"]
+    assert egress["restart"] == "unless-stopped"
+
+
+def test_egress_bridges_both_networks(egress):
+    assert sorted(egress["networks"]) == ["external", "internal"]
+
+
+def test_egress_config_is_mounted_read_only(egress):
+    mounts = {v.split(":")[1]: v.split(":")[2:] for v in egress["volumes"]}
+    for target in ("/etc/squid/squid.conf", "/etc/squid/allowed-domains.txt"):
+        assert mounts[target] == ["ro"]
+
+
+def test_squid_config_ends_with_deny_all():
+    lines = [
+        line.strip()
+        for line in (ROOT / "egress" / "squid.conf").read_text().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    http_access = [line for line in lines if line.startswith("http_access")]
+    assert http_access[-1] == "http_access deny all"
+    assert "http_access allow all" not in lines
+
+
+def test_squid_domain_acl_disables_reverse_lookups():
+    # Without -n, a CONNECT to a raw IP is matched on the IP's PTR record, which
+    # the owner of that IP controls: it could be made to read like x.discord.com.
+    lines = [
+        line.strip()
+        for line in (ROOT / "egress" / "squid.conf").read_text().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    acls = [line for line in lines if line.startswith("acl allowed_domains ")]
+    assert acls == ['acl allowed_domains dstdomain -n "/etc/squid/allowed-domains.txt"']
+
+
+def test_squid_allowlist_names_only_the_known_domains():
+    entries = [
+        line.strip()
+        for line in (ROOT / "egress" / "allowed-domains.txt").read_text().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert entries == [".discord.com", ".discord.gg", "api.anthropic.com"]
+
+
+def test_gitignore_ignores_secret_files_but_keeps_their_readme():
+    lines = (ROOT / ".gitignore").read_text().splitlines()
+    assert "secrets/*" in lines
+    assert "!secrets/README.md" in lines
+
+
+def test_secrets_readme_names_every_secret_file():
+    text = (ROOT / "secrets" / "README.md").read_text()
+    for file_name in SECRET_FILES.values():
+        assert file_name in text
+    assert "chmod 600" in text
+
+
+def test_env_example_does_not_set_secrets():
+    active = {
+        line.split("=", 1)[0].strip()
+        for line in (ROOT / ".env.example").read_text().splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+    }
+    assert not active & set(SECRET_NAMES)
+    assert {
+        "ALLOWED_USER_ID",
+        "COACH_CHANNEL_ID",
+        "NUTRITION_CHANNEL_ID",
+        "MEALIE_URL",
+    } <= active

@@ -3,8 +3,9 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from app import config, db
+from app import config, db, health
 from app.meals import store
 
 USER_ID = 111
@@ -66,6 +67,11 @@ FULL_ENV = {
     "MEALIE_URL": "http://mealie.local",
     "MEALIE_API_TOKEN": "token",
 }
+
+
+def test_build_client_uses_the_proxy(bot):
+    assert bot.build_client("http://egress:3128").http.proxy == "http://egress:3128"
+    assert bot.build_client(None).http.proxy is None
 
 
 def test_weekly_trigger_text_starts_with_marker(bot):
@@ -134,7 +140,7 @@ async def test_ask_posts_table_after_a_nutritionist_reply(bot, monkeypatch):
     monkeypatch.setattr(bot, "run_agent", run)
     channel = FakeChannel()
     await bot.ask(channel, bot.NUTRITIONIST, "prépare la semaine")
-    assert [m.content for m in channel.sent][0] == "Voilà le plan."
+    assert next(m.content for m in channel.sent) == "Voilà le plan."
     assert channel.sent[1].content.startswith("```")
 
 
@@ -231,3 +237,53 @@ def test_agents_registry_warns_when_one_token_does_both(bot, caplog):
     agents = bot.build_agents(FULL_ENV)
     assert agents == {COACH_ID: bot.COACH, NUTRITION_ID: bot.NUTRITIONIST}
     assert "MEALIE_READ_TOKEN" in caplog.text
+
+
+def test_heartbeat_job_touches_the_file_when_ready(bot, monkeypatch, tmp_path):
+    path = tmp_path / "heartbeat"
+    monkeypatch.setattr(health, "HEARTBEAT_PATH", path)
+    monkeypatch.setattr(bot.client, "is_ready", lambda: True)
+    monkeypatch.setattr(bot.client, "ws", _FakeWs(True))
+    bot.heartbeat_job()
+    assert path.exists()
+
+
+def test_heartbeat_job_does_nothing_when_not_ready(bot, monkeypatch, tmp_path):
+    path = tmp_path / "heartbeat"
+    monkeypatch.setattr(health, "HEARTBEAT_PATH", path)
+    monkeypatch.setattr(bot.client, "is_ready", lambda: False)
+    bot.heartbeat_job()
+    assert not path.exists()
+
+
+class _FakeWs:
+    def __init__(self, open_):
+        self.open = open_
+
+
+@pytest.mark.parametrize(
+    ("ws", "written"),
+    [(_FakeWs(True), True), (_FakeWs(False), False), (None, False)],
+    ids=["ws open", "ws closed", "no ws yet"],
+)
+def test_heartbeat_job_needs_an_open_gateway_websocket(
+    bot, monkeypatch, tmp_path, ws, written
+):
+    # discord.py keeps is_ready() True through the reconnect loop; only the
+    # websocket tells whether the bot is really connected.
+    path = tmp_path / "heartbeat"
+    monkeypatch.setattr(health, "HEARTBEAT_PATH", path)
+    monkeypatch.setattr(bot.client, "is_ready", lambda: True)
+    monkeypatch.setattr(bot.client, "ws", ws)
+    bot.heartbeat_job()
+    assert path.exists() is written
+
+
+@pytest.mark.parametrize("days", [0, 7])
+def test_heartbeat_job_is_always_registered(bot, monkeypatch, days):
+    monkeypatch.setattr(config, "PROGRESS_AUTO_DAYS", days)
+    scheduler = AsyncIOScheduler()
+    bot.register_jobs(scheduler)
+    jobs = {j.id: j for j in scheduler.get_jobs()}
+    assert "heartbeat" in jobs
+    assert jobs["heartbeat"].trigger.interval.total_seconds() == 60

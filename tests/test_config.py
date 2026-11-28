@@ -47,3 +47,58 @@ def test_mealie_token_prefers_the_role_token_then_the_legacy_one():
     assert config.mealie_token("read", mixed) == "r"
     assert config.mealie_token("write", mixed) == "legacy"
     assert config.mealie_token("write", {"MEALIE_WRITE_TOKEN": "w"}) == "w"
+
+
+def test_secret_file_is_read_and_stripped(tmp_path):
+    from app import config
+
+    secret = tmp_path / "token"
+    secret.write_text("abc123\n")
+    env = {"DISCORD_TOKEN_FILE": str(secret)}
+    config.load_secret_files(env)
+    assert env["DISCORD_TOKEN"] == "abc123"
+
+
+def test_secret_without_file_is_untouched():
+    from app import config
+
+    env = {"DISCORD_TOKEN": "plain"}
+    config.load_secret_files(env)
+    assert env == {"DISCORD_TOKEN": "plain"}
+
+
+@pytest.mark.parametrize("case", ["both", "missing", "empty"])
+def test_bad_secret_file_exits_naming_the_variable(tmp_path, case):
+    from app import config
+
+    good = tmp_path / "good"
+    good.write_text("abc123\n")
+    empty = tmp_path / "empty"
+    empty.write_text("\n")
+    env = {
+        "both": {"DISCORD_TOKEN": "plain", "DISCORD_TOKEN_FILE": str(good)},
+        "missing": {"DISCORD_TOKEN_FILE": str(tmp_path / "absent")},
+        "empty": {"DISCORD_TOKEN_FILE": str(empty)},
+    }[case]
+    with pytest.raises(SystemExit) as exc:
+        config.load_secret_files(env)
+    assert "DISCORD_TOKEN" in str(exc.value)
+
+
+def test_proxy_url_is_read_from_https_proxy(monkeypatch):
+    from app import config
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://egress:3128")
+    importlib.reload(config)
+    assert config.PROXY_URL == "http://egress:3128"
+    # Leave the module as the environment (no proxy) defines it for later tests.
+    monkeypatch.setenv("HTTPS_PROXY", "")
+    importlib.reload(config)
+
+
+def test_proxy_url_is_none_when_https_proxy_is_empty(monkeypatch):
+    from app import config
+
+    monkeypatch.setenv("HTTPS_PROXY", "")
+    importlib.reload(config)
+    assert config.PROXY_URL is None
