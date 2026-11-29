@@ -1,8 +1,15 @@
 # Two services on two networks:
 #   agents  runs the bot on the `internal` network, which has no route to the outside.
 #   egress  is a Squid proxy on `internal` and `external`: the only way out, limited to
-#           the domains in egress/allowed-domains.txt and to Mealie (egress/squid.conf).
-# Secrets are files under ./secrets/ (see secrets/README.md), never environment values.
+#           the domains in the `allowed_domains` config below and to Mealie.
+#
+# This file and `.env` are everything the stack needs (no other file to create, apart
+# from the data/ folder): the Squid config is inlined in `configs:` at the bottom, and
+# every value comes from `.env` (see .env.example). In Dockge, edit them in its editor.
+#
+# Secrets: the four tokens are read from `.env` and mounted in the container as files
+# under /run/secrets/; the bot reads them through the *_FILE variables below. They are
+# not environment variables of the container, so `docker inspect` does not show them.
 services:
   agents:
     # Published by .github/workflows/publish.yml: `docker compose pull` fetches it, so the
@@ -22,9 +29,17 @@ services:
     pids_limit: 200
     mem_limit: 768m
     cpus: 1.0
-    env_file: .env
     environment:
-      TZ: Europe/Paris
+      # Non-secret settings, taken from `.env`. An empty value means "use the default".
+      ALLOWED_USER_ID: ${ALLOWED_USER_ID:?set ALLOWED_USER_ID in .env}
+      COACH_CHANNEL_ID: ${COACH_CHANNEL_ID:?set COACH_CHANNEL_ID in .env}
+      NUTRITION_CHANNEL_ID: ${NUTRITION_CHANNEL_ID:-}
+      MEALIE_URL: ${MEALIE_URL:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-}
+      PROGRESS_AUTO_DAYS: ${PROGRESS_AUTO_DAYS:-}
+      PROGRESS_HOUR: ${PROGRESS_HOUR:-}
+      NUTRITION_WEEKLY_HOUR: ${NUTRITION_WEEKLY_HOUR:-}
+      TZ: ${TZ:-Europe/Paris}
       HTTPS_PROXY: http://egress:3128
       HTTP_PROXY: http://egress:3128
       NO_PROXY: egress,localhost
@@ -68,9 +83,11 @@ services:
       - "no-new-privileges:true"
     pids_limit: 100
     mem_limit: 256m
-    volumes:
-      - ./egress/squid.conf:/etc/squid/squid.conf:ro
-      - ./egress/allowed-domains.txt:/etc/squid/allowed-domains.txt:ro
+    configs:
+      - source: squid_conf
+        target: /etc/squid/squid.conf
+      - source: allowed_domains
+        target: /etc/squid/allowed-domains.txt
     tmpfs:
       - /var/run
       - /var/spool/squid
@@ -86,11 +103,53 @@ networks:
   external: {}
 
 secrets:
+  # Each value comes from the variable of the same name in `.env`.
   anthropic_api_key:
-    file: ./secrets/anthropic_api_key
+    environment: ANTHROPIC_API_KEY
   discord_token:
-    file: ./secrets/discord_token
+    environment: DISCORD_TOKEN
   mealie_read_token:
-    file: ./secrets/mealie_read_token
+    environment: MEALIE_READ_TOKEN
   mealie_write_token:
-    file: ./secrets/mealie_write_token
+    environment: MEALIE_WRITE_TOKEN
+
+configs:
+  squid_conf:
+    content: |
+      # Egress proxy for the agents container: the only way out of the internal network.
+      #
+      # MEALIE_IP and MEALIE_PORT come from `.env` (the address and port of your Mealie,
+      # e.g. 192.168.1.20 and 9000). Unset, they fall back to a documentation address
+      # that nothing answers on, so Mealie stays blocked until you set them.
+      # The domain allowlist (Discord, Anthropic) is the `allowed_domains` config below.
+      #
+      # Mealie is plain HTTP on the LAN, so its requests reach Squid as ordinary proxied
+      # requests (not CONNECT): that is why they have their own rule.
+      http_port 3128
+      acl SSL_ports port 443
+      acl CONNECT method CONNECT
+      # -n: no reverse DNS lookup. Without it, a CONNECT to a raw IP is matched on that IP's
+      # PTR record, which the IP's owner controls (it could read like x.discord.com).
+      acl allowed_domains dstdomain -n "/etc/squid/allowed-domains.txt"
+      acl mealie dst ${MEALIE_IP:-192.0.2.1}/32
+      acl mealie_port port ${MEALIE_PORT:-9000}
+      http_access deny CONNECT !SSL_ports
+      http_access allow CONNECT allowed_domains
+      http_access allow mealie mealie_port
+      http_access deny all
+      cache deny all
+      # Squid drops to the `proxy` user before it opens the access log, and that user cannot
+      # open /dev/stdout. It writes to files instead; the image's entrypoint tails both to
+      # the container's stdout, so `docker compose logs egress` still shows them.
+      access_log stdio:/var/log/squid/access.log
+      cache_log /var/log/squid/cache.log
+      # No ICMP sockets without NET_RAW; the pinger would only log a fatal error.
+      pinger_enable off
+      via off
+      forwarded_for delete
+  allowed_domains:
+    content: |
+      # Domains the bot may reach through the proxy (HTTPS only). A leading dot allows subdomains.
+      .discord.com
+      .discord.gg
+      api.anthropic.com

@@ -37,6 +37,24 @@ def agents(compose):
 
 
 @pytest.fixture(scope="module")
+def squid_conf(compose):
+    return compose["configs"]["squid_conf"]["content"]
+
+
+@pytest.fixture(scope="module")
+def allowed_domains(compose):
+    return compose["configs"]["allowed_domains"]["content"]
+
+
+def directives(text):
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+@pytest.fixture(scope="module")
 def egress(compose):
     return compose["services"]["egress"]
 
@@ -81,9 +99,30 @@ def test_agents_gets_secrets_as_files_not_values(agents, compose):
         assert env[f"{name}_FILE"] == f"/run/secrets/{file_name}"
         assert name not in env
         assert file_name in agents["secrets"]
-        assert compose["secrets"][file_name]["file"] == f"./secrets/{file_name}"
+        # The value comes from the variable of the same name in `.env`, mounted as a file.
+        assert compose["secrets"][file_name] == {"environment": name}
     assert "MEALIE_API_TOKEN" not in env
     assert not [key for key in env if key in SECRET_NAMES]
+
+
+def test_agents_does_not_load_the_whole_env_file(agents):
+    # `env_file: .env` would put the four secrets in the container's environment.
+    assert "env_file" not in agents
+
+
+def test_agents_settings_come_from_env_by_interpolation(agents):
+    env = agents["environment"]
+    for name in ("ALLOWED_USER_ID", "COACH_CHANNEL_ID"):
+        assert env[name].startswith("${" + name + ":?")
+    for name in (
+        "NUTRITION_CHANNEL_ID",
+        "MEALIE_URL",
+        "CLAUDE_MODEL",
+        "PROGRESS_AUTO_DAYS",
+        "PROGRESS_HOUR",
+        "NUTRITION_WEEKLY_HOUR",
+    ):
+        assert env[name] == "${" + name + ":-}"
 
 
 def test_internal_network_has_no_route_out(compose):
@@ -114,78 +153,88 @@ def test_agents_image_is_published_to_ghcr(agents):
     assert agents["build"] == "."
 
 
-def test_squid_logs_to_files_not_dev_stdout():
-    lines = (ROOT / "egress" / "squid.conf").read_text().splitlines()
-    directives = [line for line in lines if not line.lstrip().startswith("#")]
+def test_squid_logs_to_files_not_dev_stdout(squid_conf):
     # The proxy user cannot open /dev/stdout: Squid refuses to start.
-    assert not [line for line in directives if "/dev/std" in line]
+    assert not [line for line in directives(squid_conf) if "/dev/std" in line]
 
 
 def test_egress_bridges_both_networks(egress):
     assert sorted(egress["networks"]) == ["external", "internal"]
 
 
-def test_egress_config_is_mounted_read_only(egress):
-    mounts = {v.split(":")[1]: v.split(":")[2:] for v in egress["volumes"]}
-    for target in ("/etc/squid/squid.conf", "/etc/squid/allowed-domains.txt"):
-        assert mounts[target] == ["ro"]
+def test_egress_config_comes_from_inline_configs(egress, compose):
+    targets = {c["source"]: c["target"] for c in egress["configs"]}
+    assert targets == {
+        "squid_conf": "/etc/squid/squid.conf",
+        "allowed_domains": "/etc/squid/allowed-domains.txt",
+    }
+    assert "volumes" not in egress  # no file next to compose.yaml is needed
+    for name in targets:
+        assert compose["configs"][name]["content"].strip()
 
 
-def test_squid_config_ends_with_deny_all():
-    lines = [
-        line.strip()
-        for line in (ROOT / "egress" / "squid.conf").read_text().splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
+def test_squid_config_ends_with_deny_all(squid_conf):
+    lines = directives(squid_conf)
     http_access = [line for line in lines if line.startswith("http_access")]
     assert http_access[-1] == "http_access deny all"
     assert "http_access allow all" not in lines
 
 
-def test_squid_domain_acl_disables_reverse_lookups():
+def test_squid_domain_acl_disables_reverse_lookups(squid_conf):
     # Without -n, a CONNECT to a raw IP is matched on the IP's PTR record, which
     # the owner of that IP controls: it could be made to read like x.discord.com.
-    lines = [
-        line.strip()
-        for line in (ROOT / "egress" / "squid.conf").read_text().splitlines()
-        if line.strip() and not line.strip().startswith("#")
+    acls = [
+        line
+        for line in directives(squid_conf)
+        if line.startswith("acl allowed_domains ")
     ]
-    acls = [line for line in lines if line.startswith("acl allowed_domains ")]
     assert acls == ['acl allowed_domains dstdomain -n "/etc/squid/allowed-domains.txt"']
 
 
-def test_squid_allowlist_names_only_the_known_domains():
-    entries = [
-        line.strip()
-        for line in (ROOT / "egress" / "allowed-domains.txt").read_text().splitlines()
-        if line.strip() and not line.strip().startswith("#")
+def test_squid_only_allows_mealie_at_the_address_from_env(squid_conf):
+    lines = directives(squid_conf)
+    assert "acl mealie dst ${MEALIE_IP:-192.0.2.1}/32" in lines
+    assert "acl mealie_port port ${MEALIE_PORT:-9000}" in lines
+    allows = [line for line in lines if line.startswith("http_access allow")]
+    assert allows == [
+        "http_access allow CONNECT allowed_domains",
+        "http_access allow mealie mealie_port",
     ]
-    assert entries == [".discord.com", ".discord.gg", "api.anthropic.com"]
 
 
-def test_gitignore_ignores_secret_files_but_keeps_their_readme():
+def test_squid_allowlist_names_only_the_known_domains(allowed_domains):
+    assert directives(allowed_domains) == [
+        ".discord.com",
+        ".discord.gg",
+        "api.anthropic.com",
+    ]
+
+
+def test_gitignore_ignores_env_and_secret_files():
     lines = (ROOT / ".gitignore").read_text().splitlines()
+    assert ".env" in lines
     assert "secrets/*" in lines
-    assert "!secrets/README.md" in lines
 
 
-def test_secrets_readme_names_every_secret_file():
-    text = (ROOT / "secrets" / "README.md").read_text()
-    for file_name in SECRET_FILES.values():
-        assert file_name in text
-    assert "chmod 600" in text
-
-
-def test_env_example_does_not_set_secrets():
+def test_env_example_lists_every_setting_compose_reads():
     active = {
         line.split("=", 1)[0].strip()
         for line in (ROOT / ".env.example").read_text().splitlines()
         if "=" in line and not line.lstrip().startswith("#")
     }
-    assert not active & set(SECRET_NAMES)
     assert {
         "ALLOWED_USER_ID",
         "COACH_CHANNEL_ID",
         "NUTRITION_CHANNEL_ID",
         "MEALIE_URL",
+        "MEALIE_IP",
+        "MEALIE_PORT",
+        *SECRET_FILES,
     } <= active
+
+
+def test_env_example_holds_no_secret_value():
+    for line in (ROOT / ".env.example").read_text().splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() in SECRET_NAMES:
+            assert value.strip() == ""

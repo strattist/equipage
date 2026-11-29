@@ -51,9 +51,8 @@ coverage.xml
 .env.*
 !.env.example
 
-# Docker secrets (one file per secret; only the README is tracked)
+# Secret files (kept out of git and out of the image)
 secrets/*
-!secrets/README.md
 
 # Editors / OS
 .idea/
