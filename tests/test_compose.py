@@ -249,6 +249,25 @@ def test_env_example_lists_every_setting_compose_reads():
     } <= active
 
 
+def _env_example_names():
+    active, commented = set(), set()
+    for line in (ROOT / ".env.example").read_text().splitlines():
+        match = re.match(r"(#\s*)?([A-Z][A-Z0-9_]*)=", line)
+        if match:
+            (commented if match.group(1) else active).add(match.group(2))
+    return active, commented
+
+
+def test_env_example_matches_what_compose_reads():
+    text = (ROOT / "compose.yaml").read_text()
+    used = set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)", text))
+    active, commented = _env_example_names()
+    # Every variable compose takes from `.env` is documented (active or commented out)...
+    assert used <= active | commented, sorted(used - active - commented)
+    # ...and nothing active in the example is ignored by compose.
+    assert active <= used, sorted(active - used)
+
+
 def test_env_example_holds_no_secret_value():
     for line in (ROOT / ".env.example").read_text().splitlines():
         name, _, value = line.partition("=")

@@ -87,7 +87,7 @@ Fill in `.env`:
 | `PROGRESS_HOUR` | no | `18` | Hour of the automatic progress job |
 | `NUTRITION_WEEKLY_HOUR` | no | `10` | Hour of the Sunday nutrition run |
 | `EQUIPAGE_TAG` | Docker, no | `latest` | Image tag to pull: `sha-<commit>` or `v1.2.3` to pin |
-| `DATA_DIR` | no | `./data` (`/data` in Docker) | SQLite database and profile |
+| `DATA_DIR` | no, without Docker only | `./data` | SQLite database and profile. In Docker it is `/data`, set by the image, and is not read from `.env`: change the volume in `compose.yaml` instead |
 
 Edit `data/profile.json` with your age, height and weight. `.env` and `data/` (except `profile.example.json`) are git-ignored.
 
@@ -100,6 +100,7 @@ The four secrets (`ANTHROPIC_API_KEY`, `DISCORD_TOKEN`, `MEALIE_READ_TOKEN`, `ME
 ```bash
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
+set -a; . ./.env; set +a     # the bot does not read .env itself
 .venv/bin/python -m app.bot
 ```
 
@@ -125,7 +126,7 @@ To update, `docker compose pull && docker compose up -d` (in Dockge: update the 
 
 To add a domain to the allowlist, add a line to the `allowed_domains` config in `compose.yaml` (one per line, with a leading dot for subdomains), raise the number at the start of `CONFIG_REVISION` under `egress` (Compose does not recreate a container when only a config's content changes), and redeploy. Changing `MEALIE_URL` in `.env` recreates `egress` by itself.
 
-The stack was built and run once with dummy secrets (proxy rules, read-only root, no capabilities, healthcheck); follow `docs/nas-runbook.md` on the NAS to check it against your real Discord, Mealie and hardware, and to report what you see. CI and Dependabot configuration live under `.github/`.
+The stack was checked on a TrueNAS NAS (proxy allowlist, no direct route out, read-only root, no capabilities, healthcheck, Confirmer commit through the proxy): the results are at the end of `docs/nas-runbook.md`. Run the same checklist after changing the stack. CI and Dependabot configuration live under `.github/`.
 
 The healthcheck only reports a status: `restart: unless-stopped` reacts to the process exiting, and outside Swarm Docker does nothing when a container turns `unhealthy`, so the bot is not restarted by it. Watch the status in the TrueNAS UI, restart it by hand (`docker compose restart agents`), or run an autoheal sidecar (not recommended: it needs the Docker socket).
 
