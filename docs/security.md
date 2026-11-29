@@ -62,7 +62,8 @@ Be aware of these; they are the reason for phase 3 and a few later steps.
 3. **The Message Content intent is on**, because the bot reads message text. It goes off
    with phase 3.
 4. **No iteration cap or daily proposal cap** on the model loop. Set a spend limit on your
-   Anthropic workspace.
+   Anthropic workspace. Until then, the cap is the prepaid credit balance, with auto-reload
+   off (see the results below).
 5. **Secrets are environment variables in the container**, not files, so anyone with Docker
    access on the NAS can read them with `docker inspect`. Compose cannot mount `.env` values
    as secret files on a read-only service. The bot also accepts `NAME_FILE` if you want to
@@ -139,3 +140,19 @@ commit)
 - Docker's security documentation: <https://docs.docker.com/engine/security/>.
 - Squid's access control documentation, for the `acl` and `http_access` rules in
   `compose.yaml`: <http://www.squid-cache.org/Doc/config/acl/>.
+
+## Results of the manual checklist
+
+Reported by the user on 2026-11-29; none of it was verified by the assistant. Update this
+table when something changes.
+
+| Item | Result |
+| --- | --- |
+| Server private | Done |
+| Channels private to the user and the bot | Done |
+| Public Bot off | Done (the bot is private) |
+| Bot has no Administrator permission, only the four listed permissions | Done: the bot has only *View Channels*, *Send Messages*, *Read Message History* and *Attach Files* |
+| Message Content intent | On, as the code needs today (the bot connects, so the intent is enabled) |
+| Two-factor authentication | Anthropic: through the Google account sign-in. GitHub: passkey. Discord: not reported |
+| Anthropic spend limit | **Not set.** Deferred: the default workspace is used for now. Accepted risk: credits are prepaid and auto-reload is off, so the balance is the cap. Later: create a workspace with its own spend limit and its own API key for this bot |
+| Token rotation | Discord bot token replaced and the stack redeployed with the new one: the bot logged in and worked (done earlier, about two days after the first test run). Not tested: `ANTHROPIC_API_KEY` and the Mealie tokens |
