@@ -18,12 +18,12 @@ SECRET_NAMES = [
     "MEALIE_WRITE_TOKEN",
     "MEALIE_API_TOKEN",
 ]
-SECRET_FILES = {
-    "ANTHROPIC_API_KEY": "anthropic_api_key",
-    "DISCORD_TOKEN": "discord_token",
-    "MEALIE_READ_TOKEN": "mealie_read_token",
-    "MEALIE_WRITE_TOKEN": "mealie_write_token",
-}
+COMPOSE_SECRETS = [
+    "ANTHROPIC_API_KEY",
+    "DISCORD_TOKEN",
+    "MEALIE_READ_TOKEN",
+    "MEALIE_WRITE_TOKEN",
+]
 
 
 @pytest.fixture(scope="module")
@@ -93,20 +93,30 @@ def test_agents_reaches_the_internet_only_through_egress(agents):
     assert "egress" in agents["depends_on"]
 
 
-def test_agents_gets_secrets_as_files_not_values(agents, compose):
+def test_agents_gets_secrets_from_env_by_interpolation(agents, compose):
     env = agents["environment"]
-    for name, file_name in SECRET_FILES.items():
-        assert env[f"{name}_FILE"] == f"/run/secrets/{file_name}"
-        assert name not in env
-        assert file_name in agents["secrets"]
-        # The value comes from the variable of the same name in `.env`, mounted as a file.
-        assert compose["secrets"][file_name] == {"environment": name}
+    # Compose cannot mount `.env` values as secret files on a read-only service (it
+    # refuses to create the container), so they are plain variables read from `.env`.
+    assert "secrets" not in agents
+    assert "secrets" not in compose
+    assert env["ANTHROPIC_API_KEY"].startswith("${ANTHROPIC_API_KEY:?")
+    assert env["DISCORD_TOKEN"].startswith("${DISCORD_TOKEN:?")
+    assert env["MEALIE_READ_TOKEN"] == "${MEALIE_READ_TOKEN:-}"
+    assert env["MEALIE_WRITE_TOKEN"] == "${MEALIE_WRITE_TOKEN:-}"
+    assert not [key for key in env if key.endswith("_FILE")]
     assert "MEALIE_API_TOKEN" not in env
-    assert not [key for key in env if key in SECRET_NAMES]
+
+
+def test_no_secret_value_is_written_in_compose(compose):
+    text = (ROOT / "compose.yaml").read_text()
+    for name in SECRET_NAMES:
+        for line in text.splitlines():
+            if line.strip().startswith(f"{name}:"):
+                assert "${" + name in line
 
 
 def test_agents_does_not_load_the_whole_env_file(agents):
-    # `env_file: .env` would put the four secrets in the container's environment.
+    # Only the variables the bot reads are passed, not everything that is in `.env`.
     assert "env_file" not in agents
 
 
@@ -156,6 +166,13 @@ def test_agents_image_is_published_to_ghcr(agents):
 def test_squid_logs_to_files_not_dev_stdout(squid_conf):
     # The proxy user cannot open /dev/stdout: Squid refuses to start.
     assert not [line for line in directives(squid_conf) if "/dev/std" in line]
+
+
+def test_egress_is_recreated_when_the_mealie_address_changes(egress):
+    # Compose does not recreate a container when only a config's content changes.
+    assert egress["environment"]["CONFIG_REVISION"].endswith(
+        "${MEALIE_IP:-192.0.2.1}:${MEALIE_PORT:-9000}"
+    )
 
 
 def test_egress_bridges_both_networks(egress):
@@ -229,7 +246,7 @@ def test_env_example_lists_every_setting_compose_reads():
         "MEALIE_URL",
         "MEALIE_IP",
         "MEALIE_PORT",
-        *SECRET_FILES,
+        *COMPOSE_SECRETS,
     } <= active
 
 

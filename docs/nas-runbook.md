@@ -47,8 +47,8 @@ sudo chown -R 1000:1000 data
 chmod 700 data
 ```
 
-(The container runs as uid 1000. Compose mounts each secret as a file in the container
-and the bot reads it from there: the secrets are not environment variables of `agents`.)
+(The container runs as uid 1000. The four secrets reach `agents` as environment variables, so
+anyone who can run `docker inspect` on the NAS can read them: keep the Docker access private.)
 
 Expected: `ls -ld data` shows `drwx------` owned by uid 1000; `docker compose config` (run
 it where `.env` is) prints the `acl mealie dst <your IP>/32` line with your values, and
@@ -56,24 +56,18 @@ fails with a message naming `ALLOWED_USER_ID` or `COACH_CHANNEL_ID` if one is mi
 
 If it fails:
 - `docker compose config` says a required variable is missing: set it in `.env`.
-- The bot later exits with `Cannot read NAME_FILE ...` or `... is empty`: that secret is
-  empty or missing in `.env`. A stack deployed from a tool that does not read `.env`
-  (check how it passes variables) gives empty secrets.
+- `docker compose config` or the stack fails with `set ANTHROPIC_API_KEY in .env` (or
+  `DISCORD_TOKEN`): the variable is empty or missing. A tool that does not read `.env` for
+  variable substitution (check how it passes variables) gives the same error.
 - `TCP_DENIED` for Mealie later: `MEALIE_IP` or `MEALIE_PORT` in `.env` is wrong (see
   check 4).
 
 ### Coach only (no Mealie)
 
-As shipped, the stack expects the two Mealie tokens: the bot refuses to start on an empty
-secret. To run only the coach, edit `compose.yaml` (nothing else changes):
-- delete the `MEALIE_READ_TOKEN_FILE` and `MEALIE_WRITE_TOKEN_FILE` lines under
-  `agents.environment`, the `mealie_read_token` and `mealie_write_token` entries under
-  `agents.secrets`, and the two Mealie entries of the top-level `secrets:` block;
-- leave `MEALIE_IP` and `MEALIE_PORT` unset (Mealie stays blocked) and the `MEALIE_*`
-  values out of `.env`. Skip the Mealie parts of checks 3, 4 and 9.
-
-`tests/test_compose.py` describes the shipped stack, so a test or two about the Mealie
-secrets may fail on an edited copy; that is expected.
+Leave `MEALIE_URL`, `MEALIE_IP`, `MEALIE_PORT`, `NUTRITION_CHANNEL_ID` and the two Mealie
+tokens empty in `.env`. The nutritionist is skipped with a warning at start and Squid keeps
+Mealie blocked (it falls back to an address nothing answers on). Skip the Mealie parts of
+checks 3, 4 and 9. No file needs editing.
 
 ## 2. Pull and start
 
@@ -125,8 +119,7 @@ If it fails:
     (already in `compose.yaml`). Squid cannot write its logs to `/dev/stdout` itself: it
     opens them after dropping to `proxy` and fails with `Cannot open '/dev/stdout'`.
 - `agents` exits at once: `docker compose logs agents`. A message naming a variable
-  (`Set either ... not both`, `Cannot read ..._FILE`, `Missing required environment
-  variable`) points back to step 1.
+  (`Missing required environment variable`) points back to step 1.
 - `agents` stays `unhealthy`: the heartbeat file is only written once Discord is connected.
   Look for Discord connection errors in `docker compose logs agents` and for `TCP_DENIED`
   in `docker compose logs egress` (check 4).
@@ -168,6 +161,9 @@ If it fails:
   incomplete. Add the domain to the `allowed_domains` config at the bottom of `compose.yaml`, one
   per line, with a leading dot to include subdomains (for example `.discordapp.com`), then
   `docker compose up -d` (it recreates `egress` with the new config). Write down every domain you add: it goes in the report.
+  Compose does not notice that only the content of a config changed: raise the number at
+  the start of `egress.environment.CONFIG_REVISION` in `compose.yaml` so `up -d` recreates
+  `egress` (a change to `MEALIE_IP` or `MEALIE_PORT` in `.env` does it by itself).
   Only add domains that the bot legitimately needs.
 - `TCP_DENIED` for the Mealie host: `MEALIE_IP`/`MEALIE_PORT` in `.env` do not match
   `MEALIE_URL` (IP, port, or an `https://` URL; plain HTTP only).
@@ -248,7 +244,8 @@ If it fails:
   `Networks`) and that `internal` has `internal: true` in `compose.yaml`.
 - The bare-IP request succeeds: Squid still matches the allowlist on a reverse lookup; check
   that the `acl allowed_domains` line in the `squid_conf` config has the `-n` option and
-  recreate `egress` with `docker compose up -d`.
+  raise `CONFIG_REVISION` (see check 4) and run `docker compose up -d` to recreate
+  `egress`.
 - `example.com` resolves inside `agents`: the embedded DNS forwards outside names; upgrade
   Docker (see above) and report it.
 

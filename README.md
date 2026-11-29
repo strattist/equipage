@@ -92,7 +92,7 @@ Fill in `.env`:
 
 Edit `data/profile.json` with your age, height and weight. `.env` and `data/` (except `profile.example.json`) are git-ignored.
 
-The four secrets (`ANTHROPIC_API_KEY`, `DISCORD_TOKEN`, `MEALIE_READ_TOKEN`, `MEALIE_WRITE_TOKEN`) are set in `.env` like the rest. In Docker, `compose.yaml` does not pass them to the container as environment variables: it mounts each one as a file under `/run/secrets/` and sets `NAME_FILE` to that path, which makes the bot read the value from the file (setting `NAME_FILE` yourself works the same way outside Docker). The bot refuses to start if a secret is set both as `NAME` and as `NAME_FILE`, or if the file is empty. Also in Docker, compose sets `HTTPS_PROXY` (and `HTTP_PROXY`) for the container to the egress proxy; outside Docker leave it unset and the bot connects directly.
+The four secrets (`ANTHROPIC_API_KEY`, `DISCORD_TOKEN`, `MEALIE_READ_TOKEN`, `MEALIE_WRITE_TOKEN`) are set in `.env` like the rest, and the file must stay private. Instead of a value, the bot also accepts `NAME_FILE`, a path to a file holding it (for Docker secrets or a secrets manager); it refuses to start if a secret is set both as `NAME` and as `NAME_FILE`, or if the file is empty. In Docker, `compose.yaml` passes the four values from `.env` as environment variables (Compose cannot mount `.env` values as secret files on a read-only container) and sets `HTTPS_PROXY` (and `HTTP_PROXY`) to the egress proxy; outside Docker leave the proxy unset and the bot connects directly.
 
 ## Run
 
@@ -113,7 +113,7 @@ uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev
 
 **Everything is in `compose.yaml` and `.env`.** That is what you need in a tool such as Dockge: create a stack, paste `compose.yaml`, paste `.env` (from `.env.example`) and fill it in, then deploy. The only thing outside is the `data/` folder next to them: create it with mode 700 and owner uid 1000 (or point the `./data:/data` volume at a TrueNAS dataset so the database survives updates), and put `profile.json` in it (`data/profile.example.json` is the template).
 
-In `.env`, set the channel IDs, the four secrets, `MEALIE_URL`, `MEALIE_IP` and `MEALIE_PORT`. The `.env` file now holds the secrets: keep it private (`chmod 600`) and out of git. The container never gets them as environment variables, only as files.
+In `.env`, set the channel IDs, the four secrets, `MEALIE_URL`, `MEALIE_IP` and `MEALIE_PORT`. The `.env` file holds the secrets: keep it private (`chmod 600`) and out of git. `agents` receives them as environment variables, so anyone who can run `docker inspect` on the NAS can read them.
 
 The image is built by CI and published to `ghcr.io/strattist/equipage` (`linux/amd64` and `linux/arm64`, on every push to `main`), so the NAS needs no git checkout. With Docker Compose directly:
 
@@ -124,13 +124,13 @@ docker compose up -d
 
 To update, `docker compose pull && docker compose up -d` (in Dockge: update the stack). `EQUIPAGE_TAG` in `.env` pins a tag other than `latest` (`sha-<commit>`, or `v1.2.3` for a tagged release). GitHub creates a new package private: make it public once (the repository's Packages, `equipage`, Package settings) or `docker login ghcr.io` on the NAS with a token that has `read:packages`. To build locally instead of pulling, use `docker compose up -d --build`.
 
-To add a domain to the allowlist, add a line to the `allowed_domains` config in `compose.yaml` (one per line, with a leading dot for subdomains) and redeploy.
+To add a domain to the allowlist, add a line to the `allowed_domains` config in `compose.yaml` (one per line, with a leading dot for subdomains), raise the number at the start of `CONFIG_REVISION` under `egress` (Compose does not recreate a container when only a config's content changes), and redeploy. Changing `MEALIE_IP` or `MEALIE_PORT` in `.env` recreates `egress` by itself.
 
 The stack was built and run once with dummy secrets (proxy rules, read-only root, no capabilities, healthcheck); follow `docs/nas-runbook.md` on the NAS to check it against your real Discord, Mealie and hardware, and to report what you see. CI and Dependabot configuration live under `.github/`.
 
 The healthcheck only reports a status: `restart: unless-stopped` reacts to the process exiting, and outside Swarm Docker does nothing when a container turns `unhealthy`, so the bot is not restarted by it. Watch the status in the TrueNAS UI, restart it by hand (`docker compose restart agents`), or run an autoheal sidecar (not recommended: it needs the Docker socket).
 
-Coach only (no Mealie): as shipped, the stack expects the two Mealie tokens, because the bot refuses an empty secret file. To run only the coach, edit `compose.yaml`: remove the `MEALIE_READ_TOKEN_FILE` and `MEALIE_WRITE_TOKEN_FILE` lines, the two Mealie entries under the service's `secrets`, and the two Mealie entries of the top-level `secrets`. Leave `MEALIE_IP` and `MEALIE_PORT` unset: Mealie then stays blocked. The same variant is in `docs/nas-runbook.md`.
+Coach only (no Mealie): leave `MEALIE_URL`, `MEALIE_IP`, `MEALIE_PORT`, `NUTRITION_CHANNEL_ID` and the two Mealie tokens empty in `.env`. The nutritionist is skipped with a warning and Squid keeps Mealie blocked.
 
 Backups: take a periodic ZFS snapshot of the dataset holding `data/`, or run a cron job such as `sqlite3 data/agents.sqlite3 ".backup '<path>'"` (a nightly copy to another dataset is a good default).
 

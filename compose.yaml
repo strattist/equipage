@@ -7,9 +7,9 @@
 # from the data/ folder): the Squid config is inlined in `configs:` at the bottom, and
 # every value comes from `.env` (see .env.example). In Dockge, edit them in its editor.
 #
-# Secrets: the four tokens are read from `.env` and mounted in the container as files
-# under /run/secrets/; the bot reads them through the *_FILE variables below. They are
-# not environment variables of the container, so `docker inspect` does not show them.
+# Secrets: the four tokens are read from `.env` and passed to `agents` as environment
+# variables, so `.env` must stay private. (Compose cannot mount `.env` values as secret
+# files on a read-only service, which `agents` is: it refuses to create the container.)
 services:
   agents:
     # Published by .github/workflows/publish.yml: `docker compose pull` fetches it, so the
@@ -30,7 +30,7 @@ services:
     mem_limit: 768m
     cpus: 1.0
     environment:
-      # Non-secret settings, taken from `.env`. An empty value means "use the default".
+      # Settings and secrets, taken from `.env`. An empty value means "use the default".
       ALLOWED_USER_ID: ${ALLOWED_USER_ID:?set ALLOWED_USER_ID in .env}
       COACH_CHANNEL_ID: ${COACH_CHANNEL_ID:?set COACH_CHANNEL_ID in .env}
       NUTRITION_CHANNEL_ID: ${NUTRITION_CHANNEL_ID:-}
@@ -43,15 +43,11 @@ services:
       HTTPS_PROXY: http://egress:3128
       HTTP_PROXY: http://egress:3128
       NO_PROXY: egress,localhost
-      ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
-      DISCORD_TOKEN_FILE: /run/secrets/discord_token
-      MEALIE_READ_TOKEN_FILE: /run/secrets/mealie_read_token
-      MEALIE_WRITE_TOKEN_FILE: /run/secrets/mealie_write_token
-    secrets:
-      - anthropic_api_key
-      - discord_token
-      - mealie_read_token
-      - mealie_write_token
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+      DISCORD_TOKEN: ${DISCORD_TOKEN:?set DISCORD_TOKEN in .env}
+      # Both empty: the nutritionist is skipped with a warning (coach only).
+      MEALIE_READ_TOKEN: ${MEALIE_READ_TOKEN:-}
+      MEALIE_WRITE_TOKEN: ${MEALIE_WRITE_TOKEN:-}
     volumes:
       # On TrueNAS, point this at a dataset (e.g. /mnt/tank/apps/agents) so the
       # database and profile.json survive updates. It must be writable by uid 1000.
@@ -83,6 +79,12 @@ services:
       - "no-new-privileges:true"
     pids_limit: 100
     mem_limit: 256m
+    environment:
+      # Squid ignores this. Compose does not recreate a container when only the content of
+      # a config changes, so a redeploy would keep the old rules. Putting the Mealie address
+      # here makes `up -d` recreate `egress` when `.env` changes; after editing a config
+      # below by hand (the domain list, say), raise the leading number.
+      CONFIG_REVISION: "1 ${MEALIE_IP:-192.0.2.1}:${MEALIE_PORT:-9000}"
     configs:
       - source: squid_conf
         target: /etc/squid/squid.conf
@@ -101,17 +103,6 @@ networks:
   internal:
     internal: true
   external: {}
-
-secrets:
-  # Each value comes from the variable of the same name in `.env`.
-  anthropic_api_key:
-    environment: ANTHROPIC_API_KEY
-  discord_token:
-    environment: DISCORD_TOKEN
-  mealie_read_token:
-    environment: MEALIE_READ_TOKEN
-  mealie_write_token:
-    environment: MEALIE_WRITE_TOKEN
 
 configs:
   squid_conf:
