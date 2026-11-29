@@ -1,11 +1,146 @@
+# Two services on two networks:
+#   agents  runs the bot on the `internal` network, which has no route to the outside.
+#   egress  is a Squid proxy on `internal` and `external`: the only way out, limited to
+#           the domains in the `allowed_domains` config below and to Mealie.
+#
+# This file and `.env` are everything the stack needs (no other file to create, apart
+# from the data/ folder): the Squid config is inlined in `configs:` at the bottom, and
+# every value comes from `.env` (see .env.example). In Dockge, edit them in its editor.
+#
+# Secrets: the four tokens are read from `.env` and passed to `agents` as environment
+# variables, so `.env` must stay private. (Compose cannot mount `.env` values as secret
+# files on a read-only service, which `agents` is: it refuses to create the container.)
 services:
   agents:
+    # Published by .github/workflows/publish.yml: `docker compose pull` fetches it, so the
+    # NAS needs no git checkout. `docker compose up -d --build` builds from this directory
+    # instead. EQUIPAGE_TAG picks another tag (a `sha-<commit>` or a `v1.2.3`).
+    image: ghcr.io/strattist/equipage:${EQUIPAGE_TAG:-latest}
     build: .
     restart: unless-stopped
-    env_file: .env
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 200
+    mem_limit: 768m
+    cpus: 1.0
     environment:
-      TZ: Europe/Paris
+      # Settings and secrets, taken from `.env`. An empty value means "use the default".
+      ALLOWED_USER_ID: ${ALLOWED_USER_ID:?set ALLOWED_USER_ID in .env}
+      COACH_CHANNEL_ID: ${COACH_CHANNEL_ID:?set COACH_CHANNEL_ID in .env}
+      NUTRITION_CHANNEL_ID: ${NUTRITION_CHANNEL_ID:-}
+      MEALIE_URL: ${MEALIE_URL:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-}
+      PROGRESS_AUTO_DAYS: ${PROGRESS_AUTO_DAYS:-}
+      PROGRESS_HOUR: ${PROGRESS_HOUR:-}
+      NUTRITION_WEEKLY_HOUR: ${NUTRITION_WEEKLY_HOUR:-}
+      TZ: ${TZ:-Europe/Paris}
+      HTTPS_PROXY: http://egress:3128
+      HTTP_PROXY: http://egress:3128
+      NO_PROXY: egress,localhost
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+      DISCORD_TOKEN: ${DISCORD_TOKEN:?set DISCORD_TOKEN in .env}
+      # Both empty: the nutritionist is skipped with a warning (coach only).
+      MEALIE_READ_TOKEN: ${MEALIE_READ_TOKEN:-}
+      MEALIE_WRITE_TOKEN: ${MEALIE_WRITE_TOKEN:-}
     volumes:
       # On TrueNAS, point this at a dataset (e.g. /mnt/tank/apps/agents) so the
       # database and profile.json survive updates. It must be writable by uid 1000.
       - ./data:/data
+    networks:
+      - internal
+    depends_on:
+      - egress
+
+  # The image starts Squid as root, which fixes the ownership of its directories and then
+  # drops to the `proxy` user: that is why SETUID, SETGID and CHOWN are added back.
+  # Squid writes its logs as `proxy` (mode 640) and the image's entrypoint tails them to
+  # stdout as root, which needs DAC_READ_SEARCH (read only) to see `docker compose logs`.
+  # `read_only` is left off on purpose until the runtime write paths are known.
+  egress:
+    # Pinned by digest (the multi-arch index). To update, read the new digest from the
+    # registry and review the change; do not switch to a floating tag.
+    image: ubuntu/squid:6.6-24.04_edge@sha256:d9c34c5ab74c6dd41cf1070d9b4221aac072e67e983527ca2d41512958f77506
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      # Read access only: lets the entrypoint's root `tail` read Squid's 640 log files.
+      - DAC_READ_SEARCH
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 100
+    mem_limit: 256m
+    environment:
+      # Squid ignores this. Compose does not recreate a container when only the content of
+      # a config changes, so a redeploy would keep the old rules. Putting the Mealie address
+      # here makes `up -d` recreate `egress` when `.env` changes; after editing a config
+      # below by hand (the domain list, say), raise the leading number.
+      CONFIG_REVISION: "1 ${MEALIE_IP:-192.0.2.1}:${MEALIE_PORT:-9000}"
+    configs:
+      - source: squid_conf
+        target: /etc/squid/squid.conf
+      - source: allowed_domains
+        target: /etc/squid/allowed-domains.txt
+    tmpfs:
+      - /var/run
+      - /var/spool/squid
+      - /tmp
+    networks:
+      - internal
+      - external
+
+networks:
+  # No route to the outside: containers here can only talk to each other.
+  internal:
+    internal: true
+  external: {}
+
+configs:
+  squid_conf:
+    content: |
+      # Egress proxy for the agents container: the only way out of the internal network.
+      #
+      # MEALIE_IP and MEALIE_PORT come from `.env` (the address and port of your Mealie,
+      # e.g. 192.168.1.20 and 9000). Unset, they fall back to a documentation address
+      # that nothing answers on, so Mealie stays blocked until you set them.
+      # The domain allowlist (Discord, Anthropic) is the `allowed_domains` config below.
+      #
+      # Mealie is plain HTTP on the LAN, so its requests reach Squid as ordinary proxied
+      # requests (not CONNECT): that is why they have their own rule.
+      http_port 3128
+      acl SSL_ports port 443
+      acl CONNECT method CONNECT
+      # -n: no reverse DNS lookup. Without it, a CONNECT to a raw IP is matched on that IP's
+      # PTR record, which the IP's owner controls (it could read like x.discord.com).
+      acl allowed_domains dstdomain -n "/etc/squid/allowed-domains.txt"
+      acl mealie dst ${MEALIE_IP:-192.0.2.1}/32
+      acl mealie_port port ${MEALIE_PORT:-9000}
+      http_access deny CONNECT !SSL_ports
+      http_access allow CONNECT allowed_domains
+      http_access allow mealie mealie_port
+      http_access deny all
+      cache deny all
+      # Squid drops to the `proxy` user before it opens the access log, and that user cannot
+      # open /dev/stdout. It writes to files instead; the image's entrypoint tails both to
+      # the container's stdout, so `docker compose logs egress` still shows them.
+      access_log stdio:/var/log/squid/access.log
+      cache_log /var/log/squid/cache.log
+      # No ICMP sockets without NET_RAW; the pinger would only log a fatal error.
+      pinger_enable off
+      via off
+      forwarded_for delete
+  allowed_domains:
+    content: |
+      # Domains the bot may reach through the proxy (HTTPS only). A leading dot allows subdomains.
+      .discord.com
+      .discord.gg
+      api.anthropic.com

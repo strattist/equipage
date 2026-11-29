@@ -51,6 +51,9 @@ coverage.xml
 .env.*
 !.env.example
 
+# Secret files (kept out of git and out of the image)
+secrets/*
+
 # Editors / OS
 .idea/
 .vscode/

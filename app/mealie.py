@@ -60,9 +60,10 @@ class MealieReader:
 
     ALLOWED_METHODS = frozenset({"GET"})
 
-    def __init__(self, base_url: str, token: str):
+    def __init__(self, base_url: str, token: str, proxy: str | None = None):
         self._base = base_url.rstrip("/")
         self._token = token
+        self._proxy = proxy
         self._session: aiohttp.ClientSession | None = None
 
     async def __aenter__(self) -> Self:
@@ -88,7 +89,11 @@ class MealieReader:
             )
         try:
             async with self._session.request(
-                method, self._base + path, params=params, json=json
+                method,
+                self._base + path,
+                params=params,
+                json=json,
+                proxy=self._proxy,
             ) as response:
                 status = response.status
                 if status in (401, 403):

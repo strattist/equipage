@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # requirements.txt is hash-locked and regenerated from requirements.in with
+  # `uv pip compile` (see the header in requirements.txt).
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  # Bumps the digest-pinned Squid image in compose.yaml.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

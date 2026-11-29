@@ -10,3 +10,6 @@ docs/
 __pycache__/
 *.pyc
 .pytest_cache/
+secrets/
+.claude/
+.github/
