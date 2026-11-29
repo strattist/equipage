@@ -1,9 +1,14 @@
 # NAS runbook
 
-The two-service stack (`agents` and the `egress` Squid proxy, see `compose.yaml`) has been
-written and checked with static tests only. **It has never been built or run**: Docker was
-not available where it was written. This runbook is how you check it on the NAS. Nothing
-below has been observed yet; each check says what you should see.
+The two-service stack (`agents` and the `egress` Squid proxy, see `compose.yaml`) was
+built and run once on a Docker 29 host (WSL2, amd64) with dummy secrets and a fake Mealie.
+That run checked: the build with `--require-hashes`, the non-root user, no capabilities and
+`no-new-privileges`, the read-only root, Squid starting and staying up, the allowlist
+(Discord and Anthropic tunnelled, `example.com` denied, an unlisted LAN IP denied), no
+route out of the `internal` network, Mealie reached through the proxy, and the
+healthcheck going to failing when the heartbeat is stale. It did **not** check a real
+Discord login, a real Mealie, the arm64 image or TrueNAS itself. This runbook is how you
+check those on the NAS; each check says what you should see.
 
 Run every command from the repository directory on the NAS. Do the checks in order: each
 one depends on the previous. When a check fails, fix the cause, restart what the fix
@@ -13,7 +18,7 @@ Useful everywhere:
 
 ```sh
 docker compose ps                # state and health of both services
-docker compose logs egress       # Squid's access log (stdout) and cache log (stderr)
+docker compose logs egress       # Squid's access log and cache log
 docker compose logs agents       # the bot's log
 ```
 
@@ -103,25 +108,39 @@ To run only the coach, edit the files instead (nothing else changes):
 `tests/test_compose.py` describes the shipped stack, so a test or two about the Mealie
 secrets and rules may fail on an edited copy; that is expected.
 
-## 2. Build and start
+## 2. Pull and start
+
+The image is built by CI and published to `ghcr.io/strattist/equipage` (workflow
+`.github/workflows/publish.yml`, on every push to `main`). The NAS does not need git or a
+build: only `compose.yaml`, `egress/` and your own `.env`, `secrets/` and `data/`.
 
 ```sh
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose ps
 ```
 
+If the pull is refused (`denied` or `unauthorized`), the package is still private: on
+GitHub open the repository's Packages, `equipage`, Package settings, and set the
+visibility to Public (a one-time step), or `docker login ghcr.io` with a token that has
+`read:packages`.
+
+To build on the NAS instead (needs the repository checked out), use
+`docker compose up -d --build`.
+
 Expected:
-- The image build installs the dependencies with `--require-hashes` (it appears in the
-  `pip install` step of the build output) without error.
+- With a local build, it installs the dependencies with `--require-hashes` (it appears
+  in the `pip install` step of the build output) without error.
 - Both services are created and started. `egress` shows `running` (or `Up`) and stays so;
   it must not be restarting. Run `docker compose ps` twice, a minute apart.
 - `agents` shows `starting`, then `healthy` within 2 minutes (the healthcheck waits
   60 seconds before it counts failures).
 
 If it fails:
-- The build stops with a hash or "no matching distribution" error: the lock file
-  `requirements.txt` does not cover this CPU architecture (it should cover `linux/amd64`
-  and `linux/arm64`); report the package named in the error.
+- `docker compose pull` says `no matching manifest for linux/...`: the published image
+  does not cover this CPU architecture (it is built for `linux/amd64` and `linux/arm64`);
+  report `uname -m`. A local build that stops with a hash or "no matching distribution"
+  error means the same for `requirements.txt`; report the package named in the error.
 - `egress` exits or restarts in a loop: run `docker compose logs egress`.
   - Message about `MEALIE_IP` or `MEALIE_PORT`: step 1 was not completed.
   - "Operation not permitted" or "permission denied" when it starts, changes owner or
@@ -132,12 +151,11 @@ If it fails:
   - A complaint about a path under `/var/run` (pid file) or `/var/spool/squid`: in the
     Ubuntu-based Squid image `/var/run` is a symlink to `/run`, so the `/var/run` tmpfs
     line in `compose.yaml` may have to become `/run`.
-  - `docker compose logs egress` is completely empty, or says "permission denied" about
-    `/dev/stdout` or `/dev/stderr`: Squid writes its access log to `/dev/stdout` and its
-    cache log to `/dev/stderr` after dropping privileges, which may not be allowed. Change
-    the `access_log` and `cache_log` lines in `egress/squid.conf` (for example write to
-    files under `/var/log/squid` on a tmpfs and read them with `docker compose exec egress
-    cat ...`), then `docker compose restart egress`.
+  - `docker compose logs egress` shows Squid starting but never an access line, even after
+    a request: Squid writes `/var/log/squid/access.log` as `proxy` (mode 640) and the
+    image's entrypoint tails it as root, which needs the `DAC_READ_SEARCH` capability
+    (already in `compose.yaml`). Squid cannot write its logs to `/dev/stdout` itself: it
+    opens them after dropping to `proxy` and fails with `Cannot open '/dev/stdout'`.
 - `agents` exits at once: `docker compose logs agents`. A message naming a variable
   (`Set either ... not both`, `Cannot read ..._FILE`, `Missing required environment
   variable`) points back to step 1.

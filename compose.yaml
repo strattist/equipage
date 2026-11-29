@@ -5,6 +5,10 @@
 # Secrets are files under ./secrets/ (see secrets/README.md), never environment values.
 services:
   agents:
+    # Published by .github/workflows/publish.yml: `docker compose pull` fetches it, so the
+    # NAS needs no git checkout. `docker compose up -d --build` builds from this directory
+    # instead. EQUIPAGE_TAG picks another tag (a `sha-<commit>` or a `v1.2.3`).
+    image: ghcr.io/strattist/equipage:${EQUIPAGE_TAG:-latest}
     build: .
     restart: unless-stopped
     user: "1000:1000"
@@ -42,12 +46,11 @@ services:
     depends_on:
       - egress
 
-  # NOT TESTED: Docker is not available where this file was written, so the egress
-  # settings below (the capability list and the tmpfs paths in particular) must be
-  # confirmed on the NAS; see the runbook (docs/nas-runbook.md). The image starts Squid
-  # as root, which fixes the ownership of its directories and then drops to the `proxy`
-  # user: that is why SETUID, SETGID and CHOWN are added back. `read_only` is left off
-  # on purpose until the runtime write paths are known.
+  # The image starts Squid as root, which fixes the ownership of its directories and then
+  # drops to the `proxy` user: that is why SETUID, SETGID and CHOWN are added back.
+  # Squid writes its logs as `proxy` (mode 640) and the image's entrypoint tails them to
+  # stdout as root, which needs DAC_READ_SEARCH (read only) to see `docker compose logs`.
+  # `read_only` is left off on purpose until the runtime write paths are known.
   egress:
     # Pinned by digest (the multi-arch index). To update, read the new digest from the
     # registry and review the change; do not switch to a floating tag.
@@ -59,6 +62,8 @@ services:
       - SETUID
       - SETGID
       - CHOWN
+      # Read access only: lets the entrypoint's root `tail` read Squid's 640 log files.
+      - DAC_READ_SEARCH
     security_opt:
       - "no-new-privileges:true"
     pids_limit: 100

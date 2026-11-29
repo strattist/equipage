@@ -101,6 +101,26 @@ def test_egress_is_pinned_and_locked_down(egress):
     assert egress["restart"] == "unless-stopped"
 
 
+def test_egress_capabilities_are_the_minimum_squid_needs(egress):
+    # Verified by running the stack: Squid needs these to drop to `proxy`, and its root
+    # `tail` needs DAC_READ_SEARCH to read the 640 logs. Anything more needs a reason.
+    assert sorted(egress["cap_add"]) == ["CHOWN", "DAC_READ_SEARCH", "SETGID", "SETUID"]
+
+
+def test_agents_image_is_published_to_ghcr(agents):
+    assert re.fullmatch(
+        r"ghcr\.io/strattist/equipage:\$\{EQUIPAGE_TAG:-latest\}", agents["image"]
+    )
+    assert agents["build"] == "."
+
+
+def test_squid_logs_to_files_not_dev_stdout():
+    lines = (ROOT / "egress" / "squid.conf").read_text().splitlines()
+    directives = [line for line in lines if not line.lstrip().startswith("#")]
+    # The proxy user cannot open /dev/stdout: Squid refuses to start.
+    assert not [line for line in directives if "/dev/std" in line]
+
+
 def test_egress_bridges_both_networks(egress):
     assert sorted(egress["networks"]) == ["external", "internal"]
 

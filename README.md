@@ -119,10 +119,13 @@ Before the first start:
 Then:
 
 ```bash
-docker compose up -d --build
+docker compose pull      # the image is built by CI and published to ghcr.io/strattist/equipage
+docker compose up -d
 ```
 
-The stack has not been run yet: follow `docs/nas-runbook.md` on the NAS to check the build, the proxy rules, the container restrictions and the healthcheck, and to report what you see. CI and Dependabot configuration live under `.github/`.
+The NAS needs no git checkout: copy `compose.yaml` and the `egress/` directory (two files) next to your own `.env`, `secrets/` and `data/`, for example with `curl -fsSLO` from the repository's raw URLs. To update, download the new `compose.yaml` and `egress/` files if they changed, then `docker compose pull && docker compose up -d`. `EQUIPAGE_TAG` in `.env` pins a tag other than `latest` (`sha-<commit>`, or `v1.2.3` for a tagged release). GitHub creates a new package private: make it public once (the repository's Packages, `equipage`, Package settings) or `docker login ghcr.io` on the NAS with a token that has `read:packages`. To build locally instead of pulling, use `docker compose up -d --build`. `.github/workflows/publish.yml` publishes `linux/amd64` and `linux/arm64` images on every push to `main`.
+
+The stack was built and run once with dummy secrets (proxy rules, read-only root, no capabilities, healthcheck); follow `docs/nas-runbook.md` on the NAS to check it against your real Discord, Mealie and hardware, and to report what you see. CI and Dependabot configuration live under `.github/`.
 
 The healthcheck only reports a status: `restart: unless-stopped` reacts to the process exiting, and outside Swarm Docker does nothing when a container turns `unhealthy`, so the bot is not restarted by it. Watch the status in the TrueNAS UI, restart it by hand (`docker compose restart agents`), or run an autoheal sidecar (not recommended: it needs the Docker socket).
 
