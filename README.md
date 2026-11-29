@@ -153,8 +153,9 @@ Pure logic (meal rules, tools, Mealie client against a mocked server, commit, bu
 | `docs/mealie-gate.md` | Design (not built) of a proxy that would enforce read/write separation in front of Mealie |
 | `docs/superpowers/plans/2026-11-17-coach-agent.md` | Task-by-task plan for the foundation and the coach |
 | `docs/superpowers/plans/2026-11-17-nutritionist-agent.md` | Task-by-task plan for the nutritionist (builds on the coach plan) |
+| `docs/security.md` | Threats and controls (where each lives, how to verify it), known gaps, and the manual Discord checklist |
 | `docs/nas-runbook.md` | Checklist to verify the Docker stack on the NAS, with the expected result of each check |
-| `.github/` | CI workflow (`workflows/ci.yml`) and Dependabot configuration (`dependabot.yml`) |
+| `.github/` | CI workflow (`workflows/ci.yml`), image publishing (`workflows/publish.yml`) and Dependabot configuration (`dependabot.yml`) |
 | `history/month1.md`, `history/month2.md` | The coaching history that seeds the profile and the weekly structure |
 
 To understand the code, start with `app/runtime.py` (`Agent`, `run_agent`), then `app/coach.py` and `app/nutritionist.py`, then `app/bot.py`.
