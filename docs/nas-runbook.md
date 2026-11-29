@@ -32,10 +32,10 @@ Fill `.env` from `.env.example`:
 - the Discord ids (`ALLOWED_USER_ID`, `COACH_CHANNEL_ID`, `NUTRITION_CHANNEL_ID`);
 - the four secrets: `ANTHROPIC_API_KEY`, `DISCORD_TOKEN`, `MEALIE_READ_TOKEN`,
   `MEALIE_WRITE_TOKEN` (the bare values: no quotes, no trailing spaces);
-- `MEALIE_URL`, and `MEALIE_IP` and `MEALIE_PORT`: the IP address the host name of
-  `MEALIE_URL` resolves to and its port (e.g. `192.168.1.20` and `9000`). Squid compares
-  them with the destination of each request. Mealie is expected over plain HTTP
-  (`http://...`); an `https://` Mealie URL is not allowed by this configuration.
+- `MEALIE_URL`: plain `http://`, with the port and **no trailing slash** (e.g.
+  `http://192.168.1.20:9000`). Squid only lets the bot request URLs that start with it,
+  and resolves the host itself, so an IP or a name the NAS resolves both work. An
+  `https://` Mealie URL is not allowed by this configuration.
 
 `.env` now holds the secrets: make it private. From the stack directory on the NAS:
 
@@ -59,12 +59,12 @@ If it fails:
 - `docker compose config` or the stack fails with `set ANTHROPIC_API_KEY in .env` (or
   `DISCORD_TOKEN`): the variable is empty or missing. A tool that does not read `.env` for
   variable substitution (check how it passes variables) gives the same error.
-- `TCP_DENIED` for Mealie later: `MEALIE_IP` or `MEALIE_PORT` in `.env` is wrong (see
+- `TCP_DENIED` for Mealie later: `MEALIE_URL` in `.env` is wrong or ends with a slash (see
   check 4).
 
 ### Coach only (no Mealie)
 
-Leave `MEALIE_URL`, `MEALIE_IP`, `MEALIE_PORT`, `NUTRITION_CHANNEL_ID` and the two Mealie
+Leave `MEALIE_URL`, `NUTRITION_CHANNEL_ID` and the two Mealie
 tokens empty in `.env`. The nutritionist is skipped with a warning at start and Squid keeps
 Mealie blocked (it falls back to an address nothing answers on). Skip the Mealie parts of
 checks 3, 4 and 9. No file needs editing.
@@ -103,8 +103,9 @@ If it fails:
   report `uname -m`. A local build that stops with a hash or "no matching distribution"
   error means the same for `requirements.txt`; report the package named in the error.
 - `egress` exits or restarts in a loop: run `docker compose logs egress`.
-  - A message about `acl mealie` (invalid address): `MEALIE_IP` in `.env` is not an IP
-    address (a host name does not work), or `MEALIE_PORT` is not a number.
+  - A `POSIX regcomp(3) failure` about `acl mealie`: `MEALIE_URL` in `.env`
+    contains a character that is special in a regular expression other than `.` and `:`
+    (for example `(` or `+`); use a plain host name or IP.
   - "Operation not permitted" or "permission denied" when it starts, changes owner or
     drops privileges: the capability list of `egress` in `compose.yaml` (`SETUID`,
     `SETGID`, `CHOWN`) is probably not enough; add the capability the message points to
@@ -152,7 +153,7 @@ Expected, after the traffic of check 3:
 - `TCP_TUNNEL` lines for the Discord hosts (gateway and API under `discord.com` and
   `discord.gg`) and for `api.anthropic.com:443`.
 - An HTTP `200` for the Mealie requests (a line with `TCP_MISS/200` and a `GET
-  http://<MEALIE_IP>:<MEALIE_PORT>/api/...` URL).
+  <MEALIE_URL>/api/...` URL).
 - No `TCP_DENIED` for anything legitimate.
 
 If it fails:
@@ -163,10 +164,12 @@ If it fails:
   `docker compose up -d` (it recreates `egress` with the new config). Write down every domain you add: it goes in the report.
   Compose does not notice that only the content of a config changed: raise the number at
   the start of `egress.environment.CONFIG_REVISION` in `compose.yaml` so `up -d` recreates
-  `egress` (a change to `MEALIE_IP` or `MEALIE_PORT` in `.env` does it by itself).
+  `egress` (a change to `MEALIE_URL` in `.env` does it by itself).
   Only add domains that the bot legitimately needs.
-- `TCP_DENIED` for the Mealie host: `MEALIE_IP`/`MEALIE_PORT` in `.env` do not match
-  `MEALIE_URL` (IP, port, or an `https://` URL; plain HTTP only).
+- `TCP_DENIED` for the Mealie host: the request URL does not start with `MEALIE_URL` in
+  `.env`. Look for a trailing slash (then only the root matches), an `https://` URL
+  (plain HTTP only), or a different spelling of the host (the name and its IP are
+  different to the proxy).
 - No log lines at all although the bot works: see the log path point in check 2.
 
 ## 5. Denied traffic fails
@@ -341,8 +344,8 @@ status) to the Mealie IP and port.
 If it fails:
 - The bot reports a Mealie error: `docker compose logs agents` (the message never contains
   a token). A `401`/`403` from Mealie points at `MEALIE_WRITE_TOKEN` in `.env`.
-- `TCP_DENIED` for Mealie in the egress log: `MEALIE_IP` and `MEALIE_PORT` in `.env`
-  (check 1 and check 4).
+- `TCP_DENIED` for Mealie in the egress log: `MEALIE_URL` in `.env` (trailing slash,
+  host spelling, `https://`; check 1 and check 4).
 
 ## Report back
 

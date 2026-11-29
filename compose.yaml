@@ -81,10 +81,10 @@ services:
     mem_limit: 256m
     environment:
       # Squid ignores this. Compose does not recreate a container when only the content of
-      # a config changes, so a redeploy would keep the old rules. Putting the Mealie address
-      # here makes `up -d` recreate `egress` when `.env` changes; after editing a config
-      # below by hand (the domain list, say), raise the leading number.
-      CONFIG_REVISION: "1 ${MEALIE_IP:-192.0.2.1}:${MEALIE_PORT:-9000}"
+      # a config changes, so a redeploy would keep the old rules. Putting MEALIE_URL here
+      # makes `up -d` recreate `egress` when `.env` changes; after editing a config below
+      # by hand (the domain list, say), raise the leading number.
+      CONFIG_REVISION: "1 ${MEALIE_URL:-}"
     configs:
       - source: squid_conf
         target: /etc/squid/squid.conf
@@ -109,9 +109,11 @@ configs:
     content: |
       # Egress proxy for the agents container: the only way out of the internal network.
       #
-      # MEALIE_IP and MEALIE_PORT come from `.env` (the address and port of your Mealie,
-      # e.g. 192.168.1.20 and 9000). Unset, they fall back to a documentation address
-      # that nothing answers on, so Mealie stays blocked until you set them.
+      # MEALIE_URL comes from `.env` (e.g. http://192.168.1.20:9000, no trailing slash):
+      # the bot may only request URLs that start with it. The (/|$$) that follows is a
+      # boundary, so http://host:9000@evil.example/ and http://host:90001/ do not match.
+      # With a trailing slash in MEALIE_URL only the root would match, which fails closed.
+      # Unset, it falls back to a name that never resolves, so Mealie stays blocked.
       # The domain allowlist (Discord, Anthropic) is the `allowed_domains` config below.
       #
       # Mealie is plain HTTP on the LAN, so its requests reach Squid as ordinary proxied
@@ -122,11 +124,10 @@ configs:
       # -n: no reverse DNS lookup. Without it, a CONNECT to a raw IP is matched on that IP's
       # PTR record, which the IP's owner controls (it could read like x.discord.com).
       acl allowed_domains dstdomain -n "/etc/squid/allowed-domains.txt"
-      acl mealie dst ${MEALIE_IP:-192.0.2.1}/32
-      acl mealie_port port ${MEALIE_PORT:-9000}
+      acl mealie url_regex -i ^${MEALIE_URL:-http://mealie.invalid}(/|$$)
       http_access deny CONNECT !SSL_ports
       http_access allow CONNECT allowed_domains
-      http_access allow mealie mealie_port
+      http_access allow mealie
       http_access deny all
       cache deny all
       # Squid drops to the `proxy` user before it opens the access log, and that user cannot

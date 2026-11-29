@@ -170,9 +170,7 @@ def test_squid_logs_to_files_not_dev_stdout(squid_conf):
 
 def test_egress_is_recreated_when_the_mealie_address_changes(egress):
     # Compose does not recreate a container when only a config's content changes.
-    assert egress["environment"]["CONFIG_REVISION"].endswith(
-        "${MEALIE_IP:-192.0.2.1}:${MEALIE_PORT:-9000}"
-    )
+    assert egress["environment"]["CONFIG_REVISION"].endswith("${MEALIE_URL:-}")
 
 
 def test_egress_bridges_both_networks(egress):
@@ -208,14 +206,17 @@ def test_squid_domain_acl_disables_reverse_lookups(squid_conf):
     assert acls == ['acl allowed_domains dstdomain -n "/etc/squid/allowed-domains.txt"']
 
 
-def test_squid_only_allows_mealie_at_the_address_from_env(squid_conf):
+def test_squid_only_allows_urls_starting_with_mealie_url(squid_conf):
     lines = directives(squid_conf)
-    assert "acl mealie dst ${MEALIE_IP:-192.0.2.1}/32" in lines
-    assert "acl mealie_port port ${MEALIE_PORT:-9000}" in lines
+    # `$$` is a literal `$` for Compose. The boundary after the URL stops
+    # http://host:9000@evil.example/ and http://host:90001/ from matching.
+    assert (
+        "acl mealie url_regex -i ^${MEALIE_URL:-http://mealie.invalid}(/|$$)" in lines
+    )
     allows = [line for line in lines if line.startswith("http_access allow")]
     assert allows == [
         "http_access allow CONNECT allowed_domains",
-        "http_access allow mealie mealie_port",
+        "http_access allow mealie",
     ]
 
 
@@ -244,8 +245,6 @@ def test_env_example_lists_every_setting_compose_reads():
         "COACH_CHANNEL_ID",
         "NUTRITION_CHANNEL_ID",
         "MEALIE_URL",
-        "MEALIE_IP",
-        "MEALIE_PORT",
         *COMPOSE_SECRETS,
     } <= active
 
