@@ -1,4 +1,5 @@
 import importlib
+import os
 
 import pytest
 
@@ -102,3 +103,36 @@ def test_proxy_url_is_none_when_https_proxy_is_empty(monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "")
     importlib.reload(config)
     assert config.PROXY_URL is None
+
+
+def test_ensure_data_dir_creates_and_accepts_a_writable_directory(tmp_path):
+    from app import config
+
+    target = tmp_path / "data"
+    config.ensure_data_dir(target)
+    assert target.is_dir()
+
+
+def test_ensure_data_dir_exits_with_a_clear_message_when_it_is_a_file(tmp_path):
+    from app import config
+
+    blocker = tmp_path / "data"
+    blocker.write_text("not a directory")
+    with pytest.raises(SystemExit) as exc:
+        config.ensure_data_dir(blocker)
+    message = str(exc.value)
+    assert str(blocker) in message and "writable by uid" in message
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_ensure_data_dir_exits_when_the_directory_is_read_only(tmp_path):
+    from app import config
+
+    target = tmp_path / "data"
+    target.mkdir(mode=0o500)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            config.ensure_data_dir(target)
+        assert "Cannot write to the data directory" in str(exc.value)
+    finally:
+        target.chmod(0o700)

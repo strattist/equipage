@@ -2,6 +2,7 @@
 time so tests can monkeypatch them."""
 
 import os
+import tempfile
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -66,6 +67,22 @@ def load_secret_files(env: MutableMapping[str, str] = os.environ) -> None:
         if not value:
             raise SystemExit(f"{name}_FILE ({path}) is empty")
         env[name] = value
+
+
+def ensure_data_dir(path: Path | None = None) -> None:
+    """Exit with a clear message when the data directory cannot be written, instead of
+    the bare `unable to open database file` SQLite would give later."""
+    path = DATA_DIR if path is None else path
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=path):
+            pass
+    except OSError as exc:
+        raise SystemExit(
+            f"Cannot write to the data directory {path}: {exc.strerror}. It must be "
+            f"writable by uid {os.getuid()}; in Docker, the folder mounted on /data "
+            f"must be owned by that uid and DATA_DIR must be /data."
+        ) from exc
 
 
 load_secret_files()

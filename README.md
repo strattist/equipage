@@ -46,7 +46,7 @@ The nutritionist reads the coach's planned sessions from the shared database to 
 - Python 3.12 (3.12 for discord.py compatibility), [uv](https://docs.astral.sh/uv/) for the virtualenv, or Docker.
 - An Anthropic API key.
 - A Discord bot in your server, with two channels (`#coach`, `#nutrition`).
-- A Mealie instance reachable from the egress proxy; its IP and port go in `.env` as `MEALIE_IP` and `MEALIE_PORT` (nutritionist only).
+- A Mealie instance reachable from the egress proxy, over plain HTTP (nutritionist only).
 
 ## Setup
 
@@ -77,7 +77,7 @@ Fill in `.env`:
 | `ALLOWED_USER_ID` | yes | | The only user the bot answers to (and who can press Confirmer) |
 | `COACH_CHANNEL_ID` | yes | | `#coach` channel |
 | `NUTRITION_CHANNEL_ID` | for nutritionist | | `#nutrition` channel; the nutritionist is skipped with a warning if this or a Mealie variable is unset |
-| `MEALIE_URL` | for nutritionist | | Base URL of your Mealie, reachable from the bot's container. In Docker the egress proxy makes the request, so the proxy must reach it, and `MEALIE_IP` and `MEALIE_PORT` below must match |
+| `MEALIE_URL` | for nutritionist | | Base URL of your Mealie, reachable from the bot's container. Plain `http://`, no trailing slash (e.g. `http://192.168.1.20:9000`). In Docker the egress proxy makes the request and allows only URLs that start with this value, so the proxy must be able to resolve and reach that host |
 | `MEALIE_READ_TOKEN` | for nutritionist | | Token used for recipe search and reading only (the bot's read client refuses any non-GET request; Mealie itself does not restrict the token) |
 | `MEALIE_WRITE_TOKEN` | for nutritionist | | Token used only by the Confirmer commit (recipes, meal plan, shopping list) |
 | `MEALIE_API_TOKEN` | legacy | | One token for both roles: still works, with a warning |
@@ -86,9 +86,8 @@ Fill in `.env`:
 | `PROGRESS_AUTO_DAYS` | no | `0` | `0`: the progress chart is only posted on `!progress`. `N`: also posted automatically when there is new data, at most every N days |
 | `PROGRESS_HOUR` | no | `18` | Hour of the automatic progress job |
 | `NUTRITION_WEEKLY_HOUR` | no | `10` | Hour of the Sunday nutrition run |
-| `MEALIE_IP`, `MEALIE_PORT` | Docker, for nutritionist | | The IP address Mealie's host name resolves to, and its port. The egress proxy allows only this address and port (`compose.yaml`); unset, Mealie stays blocked |
 | `EQUIPAGE_TAG` | Docker, no | `latest` | Image tag to pull: `sha-<commit>` or `v1.2.3` to pin |
-| `DATA_DIR` | no | `./data` (`/data` in Docker) | SQLite database and profile |
+| `DATA_DIR` | no, without Docker only | `./data` | SQLite database and profile. In Docker it is `/data`, set by the image, and is not read from `.env`: change the volume in `compose.yaml` instead |
 
 Edit `data/profile.json` with your age, height and weight. `.env` and `data/` (except `profile.example.json`) are git-ignored.
 
@@ -101,6 +100,7 @@ The four secrets (`ANTHROPIC_API_KEY`, `DISCORD_TOKEN`, `MEALIE_READ_TOKEN`, `ME
 ```bash
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
+set -a; . ./.env; set +a     # the bot does not read .env itself
 .venv/bin/python -m app.bot
 ```
 
@@ -113,7 +113,7 @@ uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev
 
 **Everything is in `compose.yaml` and `.env`.** That is what you need in a tool such as Dockge: create a stack, paste `compose.yaml`, paste `.env` (from `.env.example`) and fill it in, then deploy. The only thing outside is the `data/` folder next to them: create it with mode 700 and owner uid 1000 (or point the `./data:/data` volume at a TrueNAS dataset so the database survives updates), and put `profile.json` in it (`data/profile.example.json` is the template).
 
-In `.env`, set the channel IDs, the four secrets, `MEALIE_URL`, `MEALIE_IP` and `MEALIE_PORT`. The `.env` file holds the secrets: keep it private (`chmod 600`) and out of git. `agents` receives them as environment variables, so anyone who can run `docker inspect` on the NAS can read them.
+In `.env`, set the channel IDs, the four secrets and `MEALIE_URL`. The `.env` file holds the secrets: keep it private (`chmod 600`) and out of git. `agents` receives them as environment variables, so anyone who can run `docker inspect` on the NAS can read them.
 
 The image is built by CI and published to `ghcr.io/strattist/equipage` (`linux/amd64` and `linux/arm64`, on every push to `main`), so the NAS needs no git checkout. With Docker Compose directly:
 
@@ -124,13 +124,13 @@ docker compose up -d
 
 To update, `docker compose pull && docker compose up -d` (in Dockge: update the stack). `EQUIPAGE_TAG` in `.env` pins a tag other than `latest` (`sha-<commit>`, or `v1.2.3` for a tagged release). GitHub creates a new package private: make it public once (the repository's Packages, `equipage`, Package settings) or `docker login ghcr.io` on the NAS with a token that has `read:packages`. To build locally instead of pulling, use `docker compose up -d --build`.
 
-To add a domain to the allowlist, add a line to the `allowed_domains` config in `compose.yaml` (one per line, with a leading dot for subdomains), raise the number at the start of `CONFIG_REVISION` under `egress` (Compose does not recreate a container when only a config's content changes), and redeploy. Changing `MEALIE_IP` or `MEALIE_PORT` in `.env` recreates `egress` by itself.
+To add a domain to the allowlist, add a line to the `allowed_domains` config in `compose.yaml` (one per line, with a leading dot for subdomains), raise the number at the start of `CONFIG_REVISION` under `egress` (Compose does not recreate a container when only a config's content changes), and redeploy. Changing `MEALIE_URL` in `.env` recreates `egress` by itself.
 
-The stack was built and run once with dummy secrets (proxy rules, read-only root, no capabilities, healthcheck); follow `docs/nas-runbook.md` on the NAS to check it against your real Discord, Mealie and hardware, and to report what you see. CI and Dependabot configuration live under `.github/`.
+The stack was checked on a TrueNAS NAS (proxy allowlist, no direct route out, read-only root, no capabilities, healthcheck, Confirmer commit through the proxy): the results are at the end of `docs/nas-runbook.md`. Run the same checklist after changing the stack. CI and Dependabot configuration live under `.github/`.
 
 The healthcheck only reports a status: `restart: unless-stopped` reacts to the process exiting, and outside Swarm Docker does nothing when a container turns `unhealthy`, so the bot is not restarted by it. Watch the status in the TrueNAS UI, restart it by hand (`docker compose restart agents`), or run an autoheal sidecar (not recommended: it needs the Docker socket).
 
-Coach only (no Mealie): leave `MEALIE_URL`, `MEALIE_IP`, `MEALIE_PORT`, `NUTRITION_CHANNEL_ID` and the two Mealie tokens empty in `.env`. The nutritionist is skipped with a warning and Squid keeps Mealie blocked.
+Coach only (no Mealie): leave `MEALIE_URL`, `NUTRITION_CHANNEL_ID` and the two Mealie tokens empty in `.env`. The nutritionist is skipped with a warning and Squid keeps Mealie blocked.
 
 Backups: take a periodic ZFS snapshot of the dataset holding `data/`, or run a cron job such as `sqlite3 data/agents.sqlite3 ".backup '<path>'"` (a nightly copy to another dataset is a good default).
 
@@ -153,8 +153,9 @@ Pure logic (meal rules, tools, Mealie client against a mocked server, commit, bu
 | `docs/mealie-gate.md` | Design (not built) of a proxy that would enforce read/write separation in front of Mealie |
 | `docs/superpowers/plans/2026-11-17-coach-agent.md` | Task-by-task plan for the foundation and the coach |
 | `docs/superpowers/plans/2026-11-17-nutritionist-agent.md` | Task-by-task plan for the nutritionist (builds on the coach plan) |
+| `docs/security.md` | Threats and controls (where each lives, how to verify it), known gaps, and the manual Discord checklist |
 | `docs/nas-runbook.md` | Checklist to verify the Docker stack on the NAS, with the expected result of each check |
-| `.github/` | CI workflow (`workflows/ci.yml`) and Dependabot configuration (`dependabot.yml`) |
+| `.github/` | CI workflow (`workflows/ci.yml`), image publishing (`workflows/publish.yml`) and Dependabot configuration (`dependabot.yml`) |
 | `history/month1.md`, `history/month2.md` | The coaching history that seeds the profile and the weekly structure |
 
 To understand the code, start with `app/runtime.py` (`Agent`, `run_agent`), then `app/coach.py` and `app/nutritionist.py`, then `app/bot.py`.

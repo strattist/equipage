@@ -1,14 +1,9 @@
 # NAS runbook
 
 The two-service stack (`agents` and the `egress` Squid proxy, see `compose.yaml`) was
-built and run once on a Docker 29 host (WSL2, amd64) with dummy secrets and a fake Mealie.
-That run checked: the build with `--require-hashes`, the non-root user, no capabilities and
-`no-new-privileges`, the read-only root, Squid starting and staying up, the allowlist
-(Discord and Anthropic tunnelled, `example.com` denied, an unlisted LAN IP denied), no
-route out of the `internal` network, Mealie reached through the proxy, and the
-healthcheck going to failing when the heartbeat is stale. It did **not** check a real
-Discord login, a real Mealie, the arm64 image or TrueNAS itself. This runbook is how you
-check those on the NAS; each check says what you should see.
+built and run on a Docker 29 host (WSL2, amd64) with dummy secrets and a fake Mealie, then
+checked on the NAS with this runbook: see "Results on the NAS" at the end. Each check says
+what you should see.
 
 Run every command from the repository directory on the NAS. Do the checks in order: each
 one depends on the previous. When a check fails, fix the cause, restart what the fix
@@ -32,10 +27,10 @@ Fill `.env` from `.env.example`:
 - the Discord ids (`ALLOWED_USER_ID`, `COACH_CHANNEL_ID`, `NUTRITION_CHANNEL_ID`);
 - the four secrets: `ANTHROPIC_API_KEY`, `DISCORD_TOKEN`, `MEALIE_READ_TOKEN`,
   `MEALIE_WRITE_TOKEN` (the bare values: no quotes, no trailing spaces);
-- `MEALIE_URL`, and `MEALIE_IP` and `MEALIE_PORT`: the IP address the host name of
-  `MEALIE_URL` resolves to and its port (e.g. `192.168.1.20` and `9000`). Squid compares
-  them with the destination of each request. Mealie is expected over plain HTTP
-  (`http://...`); an `https://` Mealie URL is not allowed by this configuration.
+- `MEALIE_URL`: plain `http://`, with the port and **no trailing slash** (e.g.
+  `http://192.168.1.20:9000`). Squid only lets the bot request URLs that start with it,
+  and resolves the host itself, so an IP or a name the NAS resolves both work. An
+  `https://` Mealie URL is not allowed by this configuration.
 
 `.env` now holds the secrets: make it private. From the stack directory on the NAS:
 
@@ -59,12 +54,12 @@ If it fails:
 - `docker compose config` or the stack fails with `set ANTHROPIC_API_KEY in .env` (or
   `DISCORD_TOKEN`): the variable is empty or missing. A tool that does not read `.env` for
   variable substitution (check how it passes variables) gives the same error.
-- `TCP_DENIED` for Mealie later: `MEALIE_IP` or `MEALIE_PORT` in `.env` is wrong (see
+- `TCP_DENIED` for Mealie later: `MEALIE_URL` in `.env` is wrong or ends with a slash (see
   check 4).
 
 ### Coach only (no Mealie)
 
-Leave `MEALIE_URL`, `MEALIE_IP`, `MEALIE_PORT`, `NUTRITION_CHANNEL_ID` and the two Mealie
+Leave `MEALIE_URL`, `NUTRITION_CHANNEL_ID` and the two Mealie
 tokens empty in `.env`. The nutritionist is skipped with a warning at start and Squid keeps
 Mealie blocked (it falls back to an address nothing answers on). Skip the Mealie parts of
 checks 3, 4 and 9. No file needs editing.
@@ -81,9 +76,9 @@ docker compose up -d
 docker compose ps
 ```
 
-If the pull is refused (`denied` or `unauthorized`), the package is still private: on
-GitHub open the repository's Packages, `equipage`, Package settings, and set the
-visibility to Public (a one-time step), or `docker login ghcr.io` with a token that has
+The package is public, so the pull needs no login. If it is ever refused (`denied` or
+`unauthorized`), the package became private: set it back to Public in the repository's
+Packages, `equipage`, Package settings, or `docker login ghcr.io` with a token that has
 `read:packages`.
 
 To build on the NAS instead (needs the repository checked out), use
@@ -103,8 +98,9 @@ If it fails:
   report `uname -m`. A local build that stops with a hash or "no matching distribution"
   error means the same for `requirements.txt`; report the package named in the error.
 - `egress` exits or restarts in a loop: run `docker compose logs egress`.
-  - A message about `acl mealie` (invalid address): `MEALIE_IP` in `.env` is not an IP
-    address (a host name does not work), or `MEALIE_PORT` is not a number.
+  - A `POSIX regcomp(3) failure` about `acl mealie`: `MEALIE_URL` in `.env`
+    contains a character that is special in a regular expression other than `.` and `:`
+    (for example `(` or `+`); use a plain host name or IP.
   - "Operation not permitted" or "permission denied" when it starts, changes owner or
     drops privileges: the capability list of `egress` in `compose.yaml` (`SETUID`,
     `SETGID`, `CHOWN`) is probably not enough; add the capability the message points to
@@ -152,7 +148,7 @@ Expected, after the traffic of check 3:
 - `TCP_TUNNEL` lines for the Discord hosts (gateway and API under `discord.com` and
   `discord.gg`) and for `api.anthropic.com:443`.
 - An HTTP `200` for the Mealie requests (a line with `TCP_MISS/200` and a `GET
-  http://<MEALIE_IP>:<MEALIE_PORT>/api/...` URL).
+  <MEALIE_URL>/api/...` URL).
 - No `TCP_DENIED` for anything legitimate.
 
 If it fails:
@@ -163,10 +159,12 @@ If it fails:
   `docker compose up -d` (it recreates `egress` with the new config). Write down every domain you add: it goes in the report.
   Compose does not notice that only the content of a config changed: raise the number at
   the start of `egress.environment.CONFIG_REVISION` in `compose.yaml` so `up -d` recreates
-  `egress` (a change to `MEALIE_IP` or `MEALIE_PORT` in `.env` does it by itself).
+  `egress` (a change to `MEALIE_URL` in `.env` does it by itself).
   Only add domains that the bot legitimately needs.
-- `TCP_DENIED` for the Mealie host: `MEALIE_IP`/`MEALIE_PORT` in `.env` do not match
-  `MEALIE_URL` (IP, port, or an `https://` URL; plain HTTP only).
+- `TCP_DENIED` for the Mealie host: the request URL does not start with `MEALIE_URL` in
+  `.env`. Look for a trailing slash (then only the root matches), an `https://` URL
+  (plain HTTP only), or a different spelling of the host (the name and its IP are
+  different to the proxy).
 - No log lines at all although the bot works: see the log path point in check 2.
 
 ## 5. Denied traffic fails
@@ -341,8 +339,8 @@ status) to the Mealie IP and port.
 If it fails:
 - The bot reports a Mealie error: `docker compose logs agents` (the message never contains
   a token). A `401`/`403` from Mealie points at `MEALIE_WRITE_TOKEN` in `.env`.
-- `TCP_DENIED` for Mealie in the egress log: `MEALIE_IP` and `MEALIE_PORT` in `.env`
-  (check 1 and check 4).
+- `TCP_DENIED` for Mealie in the egress log: `MEALIE_URL` in `.env` (trailing slash,
+  host spelling, `https://`; check 1 and check 4).
 
 ## Report back
 
@@ -355,3 +353,25 @@ Send the implementer:
   added to `allowed_domains` in `compose.yaml`, and any change to the `egress` capability list,
   the `/var/run` tmpfs path or the Squid log paths.
 - Anything unexpected that was not covered by a check.
+
+## Results on the NAS
+
+Run on 2026-11-29 on TrueNAS with Docker 27.5.0, the image `ghcr.io/strattist/equipage:latest`
+pulled from ghcr (amd64), the stack deployed from Dockge.
+
+| Check | Result |
+| --- | --- |
+| 1. Configuration, secrets, `data/` | Pass, after fixing the data volume: the volume must be mounted at `/data` (the image's `DATA_DIR`) and writable by uid 1000; `DATA_DIR` in `.env` is not forwarded |
+| 2. Pull and start | Pass: both services up, the bot logged in through the proxy, `agents` healthy |
+| 3. Allowed traffic | Pass: both agents answer, `!progress` posts a chart (reported by the user) |
+| 4. Egress logs | Pass: `TCP_TUNNEL` for `discord.com` and `api.anthropic.com`; no `TCP_DENIED` for anything legitimate; Mealie requests allowed (reported by the user). No domain had to be added to `allowed_domains` |
+| 5. Denied traffic | Pass: `example.com` and `1.1.1.1` get `403` with matching `TCP_DENIED` lines; no direct route to the internet or to the NAS UI; DNS does not resolve outside names. Bridge gateway: ports 80 and 443 time out, port 22 answers `Connection refused` (nothing accepts the connection) |
+| 6. Read-only root | Pass: `/app/x` and `/home/agents/x` give `Read-only file system`, `/tmp/x` works |
+| 7. Capabilities | Pass: all `Cap*` lines are zero, `NoNewPrivs` is 1 |
+| 8. Healthcheck | Pass: with `egress` stopped at about 22:03:30, the failing streak started at 22:05:36 and `agents` was `unhealthy` at 22:07:37 (about 4 minutes); after `egress` was restored it was `healthy` again about 2.5 minutes later |
+| 9. Confirmer commit | Pass: reported by the user |
+
+Changes the NAS run required: none to the `egress` capability list, the tmpfs paths or the
+Squid log paths. The earlier Docker run had already added `DAC_READ_SEARCH` and moved Squid's
+logs to files (see check 2). `docker` prints `Error loading config file: /root/.docker/config.json:
+is a directory` on this NAS: harmless here, it only matters for `docker login`.

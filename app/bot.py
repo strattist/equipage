@@ -315,14 +315,54 @@ async def post_draft_table(channel) -> None:
     await controller.register(draft.version, table)
 
 
+_logged: set[tuple] = set()
+
+
+def _log_once(key: tuple, msg: str, *args) -> None:
+    """Log `msg` once per `key`: the bot is silent when it ignores a message, so a wrong
+    channel or user id would otherwise be invisible."""
+    if key not in _logged:
+        _logged.add(key)
+        log.warning(msg, *args)
+
+
+def describe_watch(agents: Mapping[int, Agent], user_id: int) -> str:
+    channels = ", ".join(f"#{a.name} = {cid}" for cid, a in agents.items())
+    return f"watching {channels}; only user {user_id} may use the bot"
+
+
 @client.event
 async def on_message(message) -> None:
-    if message.author.bot or message.author.id != ALLOWED_USER_ID:
+    if message.author.bot:
         return
-    agent = AGENTS.get(message.channel.id)
+    channel_id = message.channel.id
+    agent = AGENTS.get(channel_id)
     if agent is None:
+        _log_once(
+            ("channel", channel_id),
+            "Ignoring messages in channel %s: not a watched channel (%s)",
+            channel_id,
+            describe_watch(AGENTS, ALLOWED_USER_ID),
+        )
+        return
+    if message.author.id != ALLOWED_USER_ID:
+        _log_once(
+            ("user", message.author.id),
+            "Ignoring messages from user %s in channel %s: only ALLOWED_USER_ID (%s) "
+            "may use the bot",
+            message.author.id,
+            channel_id,
+            ALLOWED_USER_ID,
+        )
         return
     content = message.content.strip()
+    if not content:
+        _log_once(
+            ("empty", channel_id),
+            "Empty message from the allowed user in channel %s: if it had text, enable "
+            "the Message Content intent in the Developer Portal",
+            channel_id,
+        )
     if content == "!progress" and agent is COACH:
         await send_progress(message.channel, force=True)
         return
@@ -372,7 +412,9 @@ def register_jobs(scheduler: AsyncIOScheduler) -> None:
 @client.event
 async def on_ready() -> None:
     global scheduler
-    log.info("Logged in as %s", client.user)
+    log.info(
+        "Logged in as %s; %s", client.user, describe_watch(AGENTS, ALLOWED_USER_ID)
+    )
     if scheduler is None:
         scheduler = AsyncIOScheduler(timezone=config.TZ)
         register_jobs(scheduler)
@@ -383,6 +425,7 @@ def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
+    config.ensure_data_dir()
     db.init()
     exercises.seed()
     client.run(config.require("DISCORD_TOKEN"), log_handler=None)
