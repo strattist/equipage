@@ -153,6 +153,6 @@ table when something changes.
 | Public Bot off | Done (the bot is private) |
 | Bot has no Administrator permission, only the four listed permissions | Done: the bot has only *View Channels*, *Send Messages*, *Read Message History* and *Attach Files* |
 | Message Content intent | On, as the code needs today (the bot connects, so the intent is enabled) |
-| Two-factor authentication | Anthropic: through the Google account sign-in. GitHub: passkey. Discord: not reported |
+| Two-factor authentication | Discord: enabled. Anthropic: through the Google account sign-in. GitHub: passkey |
 | Anthropic spend limit | **Not set.** Deferred: the default workspace is used for now. Accepted risk: credits are prepaid and auto-reload is off, so the balance is the cap. Later: create a workspace with its own spend limit and its own API key for this bot |
 | Token rotation | Discord bot token replaced and the stack redeployed with the new one: the bot logged in and worked (done earlier, about two days after the first test run). Not tested: `ANTHROPIC_API_KEY` and the Mealie tokens |
