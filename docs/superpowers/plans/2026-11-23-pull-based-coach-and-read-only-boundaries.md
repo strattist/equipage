@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-23-structured-interface-and-hardening-design.md` (sections 2 "No nagging", 5, and the validators of 3).
 
-**Out of scope, planned separately:** phase 3 (slash commands, single-shot planners, closed recipe list, full-content confirmation, the coach's optional "Plan the week" reminder button), phase 4 (compose, network, supply chain), phase 5 (`docs/security.md`, Discord checklist).
+**Out of scope, planned separately:** phase 3 (dropped for now, 2026-11-29: chat stays) (slash commands, single-shot planners, closed recipe list, full-content confirmation, the coach's optional "Plan the week" reminder button), phase 4 (compose, network, supply chain), phase 5 (`docs/security.md`, Discord checklist).
 
 ## Global Constraints
 
