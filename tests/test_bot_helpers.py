@@ -287,3 +287,57 @@ def test_heartbeat_job_is_always_registered(bot, monkeypatch, days):
     jobs = {j.id: j for j in scheduler.get_jobs()}
     assert "heartbeat" in jobs
     assert jobs["heartbeat"].trigger.interval.total_seconds() == 60
+
+
+def message(user_id, channel_id, content="salut", bot_author=False):
+    return SimpleNamespace(
+        author=SimpleNamespace(id=user_id, bot=bot_author),
+        channel=FakeChannel(channel_id),
+        content=content,
+    )
+
+
+@pytest.fixture
+def watched(bot, monkeypatch):
+    monkeypatch.setattr(bot, "AGENTS", {COACH_ID: bot.COACH})
+    monkeypatch.setattr(bot, "_logged", set())
+    run = recorder("ok")
+    monkeypatch.setattr(bot, "run_agent", run)
+    return run
+
+
+async def test_message_in_an_unwatched_channel_is_ignored_and_logged_once(
+    bot, watched, caplog
+):
+    for _ in range(2):
+        await bot.on_message(message(USER_ID, 999))
+    assert watched.calls == []
+    logged = [
+        r.getMessage() for r in caplog.records if "not a watched" in r.getMessage()
+    ]
+    assert len(logged) == 1
+    assert "999" in logged[0] and f"#coach = {COACH_ID}" in logged[0]
+
+
+async def test_message_from_another_user_is_ignored_and_logged(bot, watched, caplog):
+    await bot.on_message(message(USER_ID + 1, COACH_ID))
+    assert watched.calls == []
+    assert any("only ALLOWED_USER_ID" in r.getMessage() for r in caplog.records)
+
+
+async def test_bot_messages_are_ignored_silently(bot, watched, caplog):
+    await bot.on_message(message(USER_ID, 999, bot_author=True))
+    assert watched.calls == [] and not caplog.records
+
+
+async def test_empty_message_from_the_user_points_at_the_content_intent(
+    bot, watched, caplog
+):
+    await bot.on_message(message(USER_ID, COACH_ID, content=""))
+    assert watched.calls == []
+    assert any("Message Content" in r.getMessage() for r in caplog.records)
+
+
+async def test_message_from_the_user_in_a_watched_channel_is_answered(bot, watched):
+    await bot.on_message(message(USER_ID, COACH_ID, content="bonjour"))
+    assert len(watched.calls) == 1
