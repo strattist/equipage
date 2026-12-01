@@ -149,3 +149,22 @@ async def test_refusal_fallbacks_only_for_models_that_support_them(agent, monkey
     await runtime.run_agent(agent, "c1", "y")
     assert "fallbacks" not in fake.calls[1]
     assert "betas" not in fake.calls[1]
+
+
+async def test_runner_is_capped_so_a_tool_loop_cannot_run_away(agent, monkeypatch):
+    fake = use(monkeypatch, FakeClient(msg("ok")))
+    await runtime.run_agent(agent, "c1", "a")
+    assert fake.calls[0]["max_iterations"] == runtime.MAX_ITERATIONS
+
+
+async def test_stopping_at_the_cap_with_tools_pending_says_so(
+    agent, monkeypatch, caplog
+):
+    use(monkeypatch, FakeClient(msg("je cherche encore", stop_reason="tool_use")))
+    reply = await runtime.run_agent(agent, "c1", "a")
+    assert reply == runtime.LIMIT_REPLY
+    assert "tools still requested" in caplog.text
+    assert db.load_messages("c1", 10)[-1] == {
+        "role": "assistant",
+        "content": runtime.LIMIT_REPLY,
+    }
