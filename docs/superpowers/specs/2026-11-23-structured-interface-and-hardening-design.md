@@ -1,6 +1,10 @@
 # Structured interface and security hardening: design
 
-Status: draft for approval. Not committed (user's rule: never commit).
+Status: phases 1, 2, 4 and 5 are built. **Phase 3 (the structured interface and single-shot
+planners, sections 1 to 4 and the goals that depend on them) is dropped for now**: the user
+decided on 2026-11-29 to keep free chat in the two channels and to revisit it later if
+needed. The text below is kept as the design for that later step; `docs/security.md` lists
+the risks accepted in the meantime.
 
 ## Intent and why
 

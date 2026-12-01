@@ -13,13 +13,13 @@ the checks on the NAS are in `docs/nas-runbook.md`.
 | --- | --- | --- |
 | 1 | Pull-based coach: no scheduled check-in, progress on demand | Built |
 | 2 | Read-only database connection for model reads, Mealie reader/writer split and token split, output validators | Built |
-| 3 | Structured interface: slash commands, buttons and selects instead of free chat; single-shot planners; models with no write tools | **Not built** |
+| 3 | Structured interface: slash commands, buttons and selects instead of free chat; single-shot planners; models with no write tools | **Dropped for now** (decision of 2026-11-29): free chat in the two channels stays. The design is kept in the spec and can be revisited |
 | 4 | Container and network hardening | Built and checked on the NAS |
 | 5 | This document and the Discord checklist | This file |
 
-Phase 3 matters for several rows below. Until it is built, the two Discord channels still
-take free text from the allowed user, the Message Content intent is on, and the models
-still have tools that write to SQLite (see "Known gaps").
+Phase 3 is not planned, so the two Discord channels take free text from the allowed user,
+the Message Content intent is on, and the models have tools that write to SQLite. These are
+accepted risks, listed under "Known gaps" with what limits them.
 
 ## What the app protects
 
@@ -49,18 +49,20 @@ There is one user, set by `ALLOWED_USER_ID`. Everyone else is an attacker or an 
 
 ## Known gaps
 
-Be aware of these; they are the reason for phase 3 and a few later steps.
+Accepted for now. Several would be closed by phase 3 (the structured interface), which is
+dropped for now; its design stays in the spec if you want it later.
 
-1. **Free text is still accepted.** Anyone who controls your Discord account can type
-   instructions to the agents in `#coach` and `#nutrition`. The phase 3 design replaces this
-   with slash commands, buttons, selects and validated modals.
-2. **The models still have write tools.** Reads are read-only, but the coach and the
+1. **Free text is accepted.** Anyone who controls your Discord account can type
+   instructions to the agents in `#coach` and `#nutrition`. What limits it: only
+   `ALLOWED_USER_ID` is answered, the channels are private (see the checklist), and a
+   hijacked account still cannot write to Mealie without pressing **Confirmer**.
+2. **The models have write tools.** Reads are read-only, but the coach and the
    nutritionist can still call tools that write to SQLite (log a session, update the
    profile, set the fridge, edit the draft). Mealie is different: writes happen only after
    you press **Confirmer**. A prompt injection can therefore still change local data, but not
-   Mealie. Phase 3 moves all writes into handler code.
-3. **The Message Content intent is on**, because the bot reads message text. It goes off
-   with phase 3.
+   Mealie. Keep backups (see the controls table) so local data can be restored.
+3. **The Message Content intent is on**, because the bot reads message text. It stays on
+   while chat stays.
 4. **No iteration cap or daily proposal cap** on the model loop. Set a spend limit on your
    Anthropic workspace. Until then, the cap is the prepaid credit balance, with auto-reload
    off (see the results below).
@@ -87,8 +89,8 @@ Do this once, then after any change of server or bot. None of it is enforced by 
 - [ ] The two channels (`#coach`, `#nutrition`) are private to you and the bot. Under the
       channel's *Permissions*, deny `@everyone` *View Channel* and allow only your role and
       the bot. Check *Advanced permissions* for overrides that re-allow someone.
-- [ ] Phase 3 will make you unable to type in these channels (application commands only);
-      until then you do need *Send Messages* there.
+- [ ] You need *Send Messages* there, since you talk to the agents by chat. No one else
+      should have it.
 
 **The bot**
 - [ ] *Developer Portal → Bot → Public Bot* is **off**, so nobody else can add the bot to
@@ -96,8 +98,8 @@ Do this once, then after any change of server or bot. None of it is enforced by 
 - [ ] The bot's role has **no Administrator** permission and none of *Manage Server*,
       *Manage Roles*, *Manage Channels*, *Mention Everyone*. It needs only *View Channels*,
       *Send Messages*, *Read Message History* and *Attach Files*.
-- [ ] *Message Content intent* is on (the code needs it today); turn it off in the Portal
-      when phase 3 is built. The other privileged intents stay off.
+- [ ] *Message Content intent* is on (the bot reads your messages). The other privileged
+      intents (*Presence*, *Server Members*) stay off.
 - [ ] The OAuth2 invite uses only scope `bot` and those four permissions.
 
 **Accounts**
