@@ -43,7 +43,7 @@ There is one user, set by `ALLOWED_USER_ID`. Everyone else is an attacker or an 
 | **Malicious or compromised dependency, or code execution in the container** | Dependencies locked with hashes and installed with `--require-hashes`; base image pinned by digest; `pip-audit` and `hadolint` in CI; Dependabot; read-only root filesystem; no capabilities; `no-new-privileges`; non-root user; pid, memory and CPU limits | `requirements.txt`, `Dockerfile`, `compose.yaml`, `.github/workflows/ci.yml` | `pytest tests/test_requirements.py tests/test_dockerfile.py tests/test_compose.py`; runbook checks 6 and 7 |
 | **The container reaches the LAN or sends data out** | `agents` is on an `internal: true` network with no route out. Its only way out is the `egress` Squid proxy, which allows Discord, `api.anthropic.com` and URLs that start with `MEALIE_URL`, and denies everything else. The proxy ignores reverse DNS (`dstdomain -n`). DNS does not resolve outside names (Docker 26+) | `compose.yaml` (the `squid_conf` and `allowed_domains` configs) | Runbook check 5; `docker logs <project>-egress-1` shows `TCP_DENIED` for anything else |
 | **A stolen or leaked secret file** | `.env` holds the secrets: `chmod 600`, git-ignored, excluded from the image | `.gitignore`, `.dockerignore` | `git check-ignore .env`; `ls -l .env` |
-| **A runaway model loop burns money** | `max_tokens` is capped per call; the Anthropic workspace spend limit (you set it, see the checklist). There is no iteration or daily cap in the code yet | `app/runtime.py` (`MAX_TOKENS`) | Anthropic Console, usage and limits |
+| **A runaway model loop burns money** | `max_tokens` is capped per call, and the tool loop is capped at 20 model calls per message; when it is reached the bot says so. The Anthropic workspace spend limit (you set it, see the checklist) is the last line | `app/runtime.py` (`MAX_TOKENS`, `MAX_ITERATIONS`) | `pytest tests/test_runtime.py`; Anthropic Console, usage and limits |
 | **The bot silently stops** | A heartbeat every 60 seconds while Discord is connected; the Docker healthcheck turns `unhealthy` after the heartbeat is older than 180 seconds. It is only a status: nothing restarts the bot for you | `app/health.py`, `app/bot.py` (`heartbeat_job`), `Dockerfile` | Runbook check 8 |
 | **Data loss** | Back up the SQLite file nightly: a ZFS snapshot of the dataset, or `sqlite3 data/agents.sqlite3 ".backup '<path>'"` from a cron job | Your NAS | Restore a copy once and open it |
 
@@ -63,9 +63,10 @@ dropped for now; its design stays in the spec if you want it later.
    Mealie. Keep backups (see the controls table) so local data can be restored.
 3. **The Message Content intent is on**, because the bot reads message text. It stays on
    while chat stays.
-4. **No iteration cap or daily proposal cap** on the model loop. Set a spend limit on your
-   Anthropic workspace. Until then, the cap is the prepaid credit balance, with auto-reload
-   off (see the results below).
+4. **No daily cap on model calls.** Each message is capped (20 model calls) but the number
+   of messages is not. Set a spend limit on your Anthropic workspace. Until then, the cap is
+   the prepaid credit balance, with auto-reload off (see the results below). A daily cap was
+   considered and not built.
 5. **Secrets are environment variables in the container**, not files, so anyone with Docker
    access on the NAS can read them with `docker inspect`. Compose cannot mount `.env` values
    as secret files on a read-only service. The bot also accepts `NAME_FILE` if you want to
