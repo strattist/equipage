@@ -2,6 +2,7 @@
 recent chat text, runs the Anthropic tool runner, and saves the visible text."""
 
 import asyncio
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -10,9 +11,18 @@ import anthropic
 
 from app import config, db
 
+log = logging.getLogger("agents.runtime")
+
 EMPTY_REPLY = "Je n'ai pas pu formuler de réponse, peux-tu reformuler ?"
 REFUSAL_REPLY = "Je ne peux pas répondre à ça."
+LIMIT_REPLY = (
+    "J'ai atteint la limite d'étapes pour une seule demande. Ce qui a déjà été "
+    "enregistré est conservé : redemande la suite, par morceaux si besoin."
+)
 MAX_TOKENS = 8000
+# Model calls per user message (the tool runner's loop). A normal turn uses a handful,
+# a full weekly plan a few more; the cap only stops a loop that does not end.
+MAX_ITERATIONS = 20
 
 # Models that accept server-side refusal fallbacks with the "default" routing.
 FALLBACK_MODELS = {
@@ -77,6 +87,7 @@ async def run_agent(agent: Agent, channel: str, user_text: str) -> str:
         kwargs: dict = {
             "model": config.MODEL,
             "max_tokens": MAX_TOKENS,
+            "max_iterations": MAX_ITERATIONS,
             "system": _system(agent),
             "tools": agent.tools,
             "messages": messages,
@@ -88,7 +99,16 @@ async def run_agent(agent: Agent, channel: str, user_text: str) -> str:
         last = None
         async for message in client.beta.messages.tool_runner(**kwargs):
             last = message
-        reply = _reply_text(last)
+        if last is not None and last.stop_reason == "tool_use":
+            # The runner stopped at the cap while the model still wanted tools.
+            log.warning(
+                "%s stopped after %d model calls with tools still requested",
+                agent.name,
+                MAX_ITERATIONS,
+            )
+            reply = LIMIT_REPLY
+        else:
+            reply = _reply_text(last)
 
         db.save_message(channel, "user", user_text)
         db.save_message(channel, "assistant", reply)
